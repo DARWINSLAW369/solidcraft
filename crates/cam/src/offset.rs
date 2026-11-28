@@ -396,6 +396,211 @@ fn stitch(segs: &[(Vec2, Vec2)], tol: f64) -> Vec<Poly> {
     loops
 }
 
+/// Whether shrinking region `from` by `step` into `to` lost more area than any shrink can:
+/// everything removed lies within `step` of the boundary, so at most the perimeter times the
+/// step, plus a sector of `step` at each concave corner (the region stays on the left of
+/// every loop of a normalized set, so a right turn is a concave corner).
+pub(crate) fn lost_more_than_offset_can(from: &[Poly], to: &[Poly], step: f64, tol: f64) -> bool {
+    let mut bound = 0.0;
+    for p in from {
+        let n = p.len();
+        bound += polyline::perimeter(p) * (step + tol);
+        for i in 0..n {
+            let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+            let (u, v) = (b - a, c - b);
+            let cross = u.x * v.y - u.y * v.x;
+            if cross < 0.0 {
+                bound += cross.abs().atan2(u.x * v.x + u.y * v.y) * 0.5 * (step + tol) * (step + tol);
+            }
+        }
+    }
+    let lost = polyline::set_area(from) - polyline::set_area(to);
+    lost > bound * 1.02 + tol || deep_point_lost(from, to, step, tol)
+}
+
+/// Whether a point of `from` farther than `step` from its edge (with a margin for the offset's
+/// chords) is missing from `to`: a shrink by `step` keeps every such point. Sampled on a grid
+/// of at most a few thousand points.
+fn deep_point_lost(from: &[Poly], to: &[Poly], step: f64, tol: f64) -> bool {
+    let b = polyline::bounds_of(from);
+    let (w, h) = (b.max.x - b.min.x, b.max.y - b.min.y);
+    if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
+        return false;
+    }
+    let spacing = (step * 0.5).max((w * h / 3000.0).sqrt());
+    let margin = step + tol * 4.0 + 1e-6;
+    let (nx, ny) = ((w / spacing).ceil() as usize, (h / spacing).ceil() as usize);
+    for j in 0..ny.min(10_000) {
+        for i in 0..nx.min(10_000) {
+            let q = Vec2::new(b.min.x + (i as f64 + 0.5) * spacing, b.min.y + (j as f64 + 0.5) * spacing);
+            if polyline::set_contains(to, q) || !polyline::set_contains(from, q) {
+                continue;
+            }
+            if polyline::distance_to_set(from, q) > margin {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The connected areas of a normalized set: each outer loop with the holes it directly holds.
+fn components(set: &[Poly]) -> Vec<Vec<Poly>> {
+    let outers: Vec<usize> = (0..set.len()).filter(|&i| set.get(i).is_some_and(|p| polyline::is_ccw(p))).collect();
+    let mut comps: Vec<Vec<Poly>> = outers.iter().filter_map(|&i| set.get(i).map(|p| vec![p.clone()])).collect();
+    for p in set.iter().filter(|p| !polyline::is_ccw(p)) {
+        let Some(&q) = p.first() else { continue };
+        let owner = outers
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| set.get(**o).is_some_and(|o| polyline::contains(o, q)))
+            .min_by(|a, b| {
+                let area = |k: usize| set.get(k).map_or(f64::INFINITY, |o| polyline::signed_area2(o).abs());
+                area(*a.1).total_cmp(&area(*b.1))
+            })
+            .map(|(k, _)| k);
+        if let Some(c) = owner.and_then(|k| comps.get_mut(k)) {
+            c.push(p.clone());
+        }
+    }
+    comps
+}
+
+/// `comp` shrunk by `step` on a grid, for an outline the polygon offset cannot stitch: the
+/// distance of every cell centre inside the region to its edge (an exact Euclidean distance
+/// transform of the inside cells), contoured at `step`. It cannot drop an area: every point
+/// deeper than `step` is inside the contour, to within a cell. Cells of about `step / 32`
+/// (at most four million of them); checked like the polygon offset, with the cell added to
+/// the tolerance. None when the region is empty or the check fails.
+pub(crate) fn shrink_on_grid(comp: &[Poly], step: f64, tol: f64) -> Option<Vec<Poly>> {
+    let b = polyline::bounds_of(comp);
+    let (w, h) = (b.max.x - b.min.x, b.max.y - b.min.y);
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && step > 0.0) {
+        return None;
+    }
+    let cell = (step / 32.0).max(tol).max((w * h / 4.0e6).sqrt());
+    // Two empty cells of margin all round, so every contour closes.
+    let (nx, ny) = ((w / cell).ceil() as usize + 5, (h / cell).ceil() as usize + 5);
+    let origin = Vec2::new(b.min.x - 2.0 * cell, b.min.y - 2.0 * cell);
+    let big = ((nx + ny) * (nx + ny)) as f64;
+    // Squared distance (in cells) to the nearest outside cell centre: 0 outside, `big` inside
+    // to start with.
+    let mut d2 = vec![0.0f64; nx * ny];
+    for j in 0..ny {
+        let y = origin.y + j as f64 * cell;
+        for (x0, x1) in polyline::scanline(comp, y) {
+            let i0 = ((x0 - origin.x) / cell).ceil().max(0.0) as usize;
+            let i1 = ((x1 - origin.x) / cell).floor().min(nx as f64 - 1.0);
+            if i1 < 0.0 {
+                continue;
+            }
+            for i in i0..=(i1 as usize) {
+                if let Some(v) = d2.get_mut(j * nx + i) {
+                    *v = big;
+                }
+            }
+        }
+    }
+    // Felzenszwalb and Huttenlocher: the 1D transform along rows, then columns.
+    let line = |f: &[f64], out: &mut [f64]| {
+        let n = f.len();
+        let (mut v, mut z) = (vec![0usize; n], vec![0.0f64; n + 1]);
+        let mut k = 0usize;
+        z[0] = f64::NEG_INFINITY;
+        z[1] = f64::INFINITY;
+        let meet = |q: usize, p: usize| ((f[q] + (q * q) as f64) - (f[p] + (p * p) as f64)) / (2.0 * (q as f64 - p as f64));
+        for q in 1..n {
+            let mut s = meet(q, v[k]);
+            // z[0] is minus infinity, so k never goes below 0.
+            while s <= z[k] {
+                k -= 1;
+                s = meet(q, v[k]);
+            }
+            k += 1;
+            v[k] = q;
+            z[k] = s;
+            z[k + 1] = f64::INFINITY;
+        }
+        k = 0;
+        for (q, o) in out.iter_mut().enumerate() {
+            while z[k + 1] < q as f64 {
+                k += 1;
+            }
+            let p = v[k];
+            *o = (q as f64 - p as f64).powi(2) + f[p];
+        }
+    };
+    let mut tmp = vec![0.0f64; nx.max(ny)];
+    for j in 0..ny {
+        let row = d2.get(j * nx..(j + 1) * nx)?.to_vec();
+        line(&row, &mut tmp[..nx]);
+        d2.get_mut(j * nx..(j + 1) * nx)?.copy_from_slice(&tmp[..nx]);
+    }
+    let mut col = vec![0.0f64; ny];
+    for i in 0..nx {
+        for (j, c) in col.iter_mut().enumerate() {
+            *c = d2.get(j * nx + i).copied().unwrap_or(0.0);
+        }
+        line(&col, &mut tmp[..ny]);
+        for (j, t) in tmp[..ny].iter().enumerate() {
+            if let Some(v) = d2.get_mut(j * nx + i) {
+                *v = *t;
+            }
+        }
+    }
+    // Distance to the edge: half a cell less than to the nearest outside centre.
+    let map = crate::heightmap::HeightMap {
+        origin,
+        cell,
+        nx,
+        ny,
+        z: d2.iter().map(|v| if *v > 0.0 { v.sqrt() * cell - cell * 0.5 } else { -cell }).collect(),
+    };
+    let loops: Vec<Poly> = map.contours(step).iter().map(|l| polyline::simplify_closed(l, tol.max(cell * 0.25))).filter(|l| l.len() >= 3).collect();
+    let out = polyline::normalize_set(&loops);
+    (!lost_more_than_offset_can(comp, &out, step, tol + 2.0 * cell)).then_some(out)
+}
+
+/// `comp` shrunk by about `step`, checked against losing area it cannot lose; the step and the
+/// tolerance are nudged when the offset fails. None when no try holds.
+fn shrink_checked(comp: &[Poly], step: f64, tol: f64) -> Option<Vec<Poly>> {
+    let tries = [
+        (step, tol),
+        (step * 1.001, tol),
+        (step * 0.999, tol),
+        (step, tol * 2.0),
+        (step, tol * 0.5),
+        (step * 1.004, tol * 2.0),
+        (step * 0.996, tol * 4.0),
+    ];
+    let mut found = tries.iter().find_map(|&(s, t)| offset_set(comp, -s, t).ok().filter(|n| !lost_more_than_offset_can(comp, n, s, tol)));
+    // Shrinking by a then b is shrinking by a + b: smaller steps meet different stitching.
+    for parts in [2usize, 3, 5] {
+        if found.is_some() {
+            break;
+        }
+        let sub = step / parts as f64;
+        let mut cur: Vec<Poly> = comp.to_vec();
+        let mut ok = true;
+        for _ in 0..parts {
+            match offset_set(&cur, -sub, tol) {
+                Ok(n) if !lost_more_than_offset_can(&cur, &n, sub, tol) => cur = n,
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+            if cur.is_empty() {
+                break;
+            }
+        }
+        if ok {
+            found = Some(cur);
+        }
+    }
+    found
+}
+
 /// Successive inward offsets of a region at `step` until nothing is left: `result[0]` is the
 /// region itself; each later entry is `step` farther inside. Used for contour-parallel pocketing.
 pub fn inward_family(set: &[Poly], step: f64, tol: f64, max_rings: usize) -> Result<Vec<Vec<Poly>>> {
@@ -405,7 +610,25 @@ pub fn inward_family(set: &[Poly], step: f64, tol: f64, max_rings: usize) -> Res
     let mut family = vec![polyline::normalize_set(set)];
     let mut current = family[0].clone();
     for _ in 0..max_rings {
-        let next = offset_set(&current, -step, tol)?;
+        let mut next = offset_set(&current, -step, tol)?;
+        if lost_more_than_offset_can(&current, &next, step, tol) {
+            // The offset dropped a loop that is wider than the step (a stitching failure on a
+            // jagged outline): every ring inside it would be missing, and the material there
+            // would be left for a deeper pass to take all at once. Retry with the step or the
+            // tolerance nudged; refuse rather than leave an area uncut without a word.
+            // Areas apart never meet when shrinking, so each is offset on its own (a smaller
+            // stitching problem) and retried alone.
+            let mut parts: Vec<Poly> = Vec::new();
+            for comp in components(&current) {
+                let Some(done) = shrink_checked(&comp, step, tol).or_else(|| shrink_on_grid(&comp, step, tol)) else {
+                    return Err(CamError::Geometry(
+                        "an inward offset lost part of the region it was shrinking (the outline is too jagged to offset): try a slightly different stepover or tolerance".into(),
+                    ));
+                };
+                parts.extend(done);
+            }
+            next = polyline::normalize_set(&parts);
+        }
         if next.is_empty() {
             break;
         }

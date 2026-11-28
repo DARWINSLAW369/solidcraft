@@ -1197,3 +1197,94 @@ pub fn tool_mesh(tool: &Tool, tip: Vec3, axis: Vec3) -> Mesh {
     }
     mesh
 }
+
+/// A cutting move that bites deeper than its operation's stepdown allows ([`over_depth`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OverDepth {
+    /// Index of the operation in the program, and of the move in its toolpath.
+    pub operation: usize,
+    pub move_index: usize,
+    /// Where the move starts and ends (tool tip).
+    pub from: Vec3,
+    pub to: Vec3,
+    /// The deepest material above the tool tip the move meets (mm), and how far into the
+    /// tool, from its edge, material deeper than the limit reaches (mm).
+    pub depth: f64,
+    pub width: f64,
+}
+
+impl StockMap {
+    /// What a 3-axis move from `a` to `b` meets, measured on the stock before it cuts: the
+    /// deepest material above the tool tip under the tool, and how far in from the tool's edge
+    /// material deeper than `limit` reaches. Columns within a cell and a half of the tool's edge
+    /// are left out, so a wall the tool only grazes does not read as a cut.
+    pub fn engagement(&self, tool: &Tool, a: Vec3, b: Vec3, limit: f64) -> (f64, f64) {
+        let m = &self.map;
+        let r = tool.radius();
+        let cell = m.cell;
+        let inner = r - 1.5 * cell;
+        if !(inner > 0.0) || m.nx == 0 || m.ny == 0 {
+            return (0.0, 0.0);
+        }
+        let len = Vec2::new(b.x - a.x, b.y - a.y).len();
+        let n = ((len / (cell * 0.7)).ceil() as usize).max(1);
+        let (mut depth, mut width) = (0.0f64, 0.0f64);
+        let ri = (r / cell).ceil() as i64 + 1;
+        for k in 0..=n {
+            let q = a + (b - a) * (k as f64 / n as f64);
+            let ci = ((q.x - m.origin.x) / cell).round() as i64;
+            let cj = ((q.y - m.origin.y) / cell).round() as i64;
+            for j in (cj - ri).max(0)..=(cj + ri).min(m.ny as i64 - 1) {
+                for i in (ci - ri).max(0)..=(ci + ri).min(m.nx as i64 - 1) {
+                    let p = m.point(i as usize, j as usize);
+                    let rho = Vec2::new(p.x - q.x, p.y - q.y).len();
+                    if rho > inner {
+                        continue;
+                    }
+                    let Some(z) = m.get(i as usize, j as usize).filter(|z| z.is_finite()) else { continue };
+                    if z > q.z + tool.profile(rho) + 1e-6 {
+                        let d = z - q.z;
+                        depth = depth.max(d);
+                        if d > limit {
+                            width = width.max(r - rho);
+                        }
+                    }
+                }
+            }
+        }
+        (depth, width)
+    }
+}
+
+/// The program's cutting moves that take more than `factor` times their operation's stepdown
+/// at once (`steps[i]` for operation `i`; `None`: the operation has no stepdown and is not
+/// checked), with the material deeper than that reaching at least `min_width` × the tool's
+/// diameter into the tool (a thin sliver off a wall does not count). The program is replayed on
+/// a copy of `stock`, one move at a time; tilted moves are not measured.
+pub fn over_depth(stock: &StockMap, operations: &[SimOperation], steps: &[Option<f64>], factor: f64, min_width: f64) -> Vec<OverDepth> {
+    let mut s = stock.clone();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let mut out = Vec::new();
+    let mut prev: Option<Vec3> = None;
+    for (oi, op) in operations.iter().enumerate() {
+        let tool = &op.tool;
+        let limit = steps.get(oi).copied().flatten().filter(|s| *s > 0.0).map(|s| s * factor);
+        for (mi, m) in op.toolpath.moves.iter().enumerate() {
+            if let Some(a) = prev
+                && m.kind != MoveKind::Rapid
+                && (m.axis - z).len() < 1e-6
+                && !matches!(tool.kind, crate::tool::ToolKind::Laser { .. })
+            {
+                if let Some(limit) = limit {
+                    let (depth, width) = s.engagement(tool, a, m.to, limit);
+                    if depth > limit + 1e-6 && width >= min_width * tool.diameter {
+                        out.push(OverDepth { operation: oi, move_index: mi, from: a, to: m.to, depth, width });
+                    }
+                }
+                s.cut(tool, a, m.to);
+            }
+            prev = Some(m.to);
+        }
+    }
+    out
+}
