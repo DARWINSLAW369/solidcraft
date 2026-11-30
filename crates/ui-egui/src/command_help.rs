@@ -38,6 +38,7 @@ pub const DOCUMENTED: &[&str] = &[
     "cam.operation.multi_axis_contour",
     "cam.operation.parallel",
     "cam.operation.pencil",
+    "cam.operation.plasma_cut",
     "cam.operation.pocket2d",
     "cam.operation.pocket3d",
     "cam.operation.project",

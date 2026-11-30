@@ -124,6 +124,22 @@ impl Default for LaserModule {
     }
 }
 
+/// A plasma torch on the machine (a plasma table).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlasmaModule {
+    /// The cutter's largest output current, amps.
+    pub max_current_a: f64,
+    /// The table has torch height control (THC): the control follows the sheet as it cuts.
+    pub thc: bool,
+}
+
+impl Default for PlasmaModule {
+    fn default() -> Self {
+        PlasmaModule { max_current_a: 45.0, thc: false }
+    }
+}
+
 /// A machine: kinematics, travel, speeds and the control's capabilities.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -166,6 +182,9 @@ pub struct Machine {
     pub rotary_capacity: Option<(f64, f64)>,
     /// The laser module, when the machine has (or takes) one.
     pub laser: Option<LaserModule>,
+    /// The plasma torch, when the machine is a plasma table. A plasma program is refused on a
+    /// machine without one (on a mill, M3 would start the spindle above the sheet).
+    pub plasma: Option<PlasmaModule>,
     /// The control compensates the rotary axes itself (TCP / RTCP): the post writes workpiece
     /// coordinates and angles. Without it the post computes machine coordinates and linearises.
     pub tcp: bool,
@@ -199,6 +218,7 @@ impl Default for Machine {
             collets: Vec::new(),
             rotary_capacity: None,
             laser: None,
+            plasma: None,
             tcp: false,
             linearisation_tolerance: 0.01,
             max_rotary_step_deg: 5.0,
@@ -292,7 +312,7 @@ impl Machine {
     /// machine file of a real machine). A generic machine is not: nothing can be checked
     /// against it.
     pub fn is_known(&self) -> bool {
-        self.work_area.x > 0.0 && self.work_area.y > 0.0 && (self.spindle_rpm_max > 0.0 || self.laser.is_some())
+        self.work_area.x > 0.0 && self.work_area.y > 0.0 && (self.spindle_rpm_max > 0.0 || self.laser.is_some() || self.plasma.is_some())
     }
 
     /// The issue every result carries while the machine is not known.
@@ -344,6 +364,12 @@ impl Machine {
             return out;
         }
         if toolpath.plasma {
+            if self.plasma.is_none() {
+                out.push(
+                    Issue::error("no_plasma", format!("the {who} has no plasma torch; a plasma program cannot run on it"))
+                        .parameter("machine", self.name.clone()),
+                );
+            }
             // A torch has no spindle speed and no shank: only the feed is the machine's business.
             if self.max_feed > 0.0 {
                 let fastest = toolpath.moves.iter().map(|m| m.feed).fold(0.0, f64::max);

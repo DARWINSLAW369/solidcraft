@@ -23,10 +23,10 @@ const BUILTIN: &[&str] = &[
     include_str!("../machines/generic-5-axis-trunnion-ac.json"),
     include_str!("../machines/generic-5-axis-trunnion-bc.json"),
     include_str!("../machines/generic-5-axis-head-head-bc.json"),
+    include_str!("../machines/generic-plasma-table.json"),
     include_str!("../machines/makera-carvera.json"),
     include_str!("../machines/makera-carvera-air.json"),
     include_str!("../machines/makera-z1.json"),
-    include_str!("../machines/starmacnc-6060.json"),
 ];
 
 /// Caps on a file: it is read from anywhere an assistant or a person can put one.
@@ -288,6 +288,9 @@ fn machine_ok(id: &str, m: &Machine) -> Result<()> {
         bad("rotary_capacity diameter", d, MAX_SIZE_MM)?;
         bad("rotary_capacity length", l, MAX_SIZE_MM)?;
     }
+    if let Some(p) = &m.plasma {
+        bad("plasma max_current_a", p.max_current_a, 10_000.0)?;
+    }
     if let Some(l) = &m.laser {
         bad("laser power_w", l.power_w, MAX_POWER_W)?;
         bad("laser wavelength_nm", l.wavelength_nm, 100_000.0)?;
@@ -330,7 +333,7 @@ mod tests {
             let f = MachineFile::parse(t).unwrap_or_else(|e| panic!("{e}: {}", &t[..t.len().min(80)]));
             assert!(f.entries().unwrap().iter().all(|e| !e.machine.name.is_empty()));
         }
-        assert_eq!(builtin().len(), 14, "the four generic machines, three Makera machines, the STARMACNC 6060 and their six options");
+        assert_eq!(builtin().len(), 13, "the four generic machines, the plasma table, three Makera machines and their five options");
     }
 
     #[test]

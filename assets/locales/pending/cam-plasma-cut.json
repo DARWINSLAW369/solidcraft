@@ -1,0 +1,34 @@
+{
+  "en": {
+    "cmd.cam_operation_plasma_cut": "Plasma Cut",
+    "help.cam.operation.plasma_cut": "Cuts sheet along sketch outlines or model edges with a plasma torch: it pierces, waits, then cuts each loop at a fixed height, holes before outlines. Use it on a plasma table for steel or aluminium plate."
+  },
+  "ar": {
+    "cmd.cam_operation_plasma_cut": "قطع بالبلازما",
+    "help.cam.operation.plasma_cut": "يقطع الصفائح على طول حدود الرسم أو حواف النموذج بشعلة بلازما: يثقب وينتظر ثم يقطع كل حلقة على ارتفاع ثابت، الثقوب قبل الحدود الخارجية. استخدمه على طاولة بلازما لألواح الصلب أو الألمنيوم."
+  },
+  "he": {
+    "cmd.cam_operation_plasma_cut": "חיתוך פלזמה",
+    "help.cam.operation.plasma_cut": "חותך פח לאורך קווי מתאר של סקיצה או קצוות של המודל עם לפיד פלזמה: מנקב, ממתין ואז חותך כל לולאה בגובה קבוע, חורים לפני קווי המתאר. השתמשו בו בשולחן פלזמה ללוחות פלדה או אלומיניום."
+  },
+  "ja": {
+    "cmd.cam_operation_plasma_cut": "プラズマ切断",
+    "help.cam.operation.plasma_cut": "プラズマトーチでスケッチの輪郭やモデルのエッジに沿って板を切断します。穴を先に、外形を後に、一定の高さで各ループを切ります。プラズマテーブルで鋼板やアルミ板を切るときに使います。"
+  },
+  "vi": {
+    "cmd.cam_operation_plasma_cut": "Cắt plasma",
+    "help.cam.operation.plasma_cut": "Cắt tấm theo đường viền phác thảo hoặc cạnh mô hình bằng mỏ cắt plasma: đục lỗ, chờ, rồi cắt từng vòng ở độ cao cố định, lỗ trước, viền ngoài sau. Dùng trên bàn cắt plasma cho tấm thép hoặc nhôm."
+  },
+  "zh": {
+    "cmd.cam_operation_plasma_cut": "等离子切割",
+    "help.cam.operation.plasma_cut": "用等离子割炬沿草图轮廓或模型边切割板材：先穿孔、停顿，再以固定高度切割每个环，先切孔后切外形。在等离子切割台上切割钢板或铝板时使用。"
+  },
+  "de": {
+    "cmd.cam_operation_plasma_cut": "Plasmaschneiden",
+    "help.cam.operation.plasma_cut": "Schneidet Blech mit einem Plasmabrenner entlang von Skizzenkonturen oder Modellkanten: Einstechen, warten, dann jede Kontur in fester Höhe schneiden, Löcher vor Außenkonturen. Für Stahl- oder Aluplatten auf einem Plasmatisch."
+  },
+  "ko": {
+    "cmd.cam_operation_plasma_cut": "플라즈마 절단",
+    "help.cam.operation.plasma_cut": "플라즈마 토치로 스케치 윤곽이나 모델 가장자리를 따라 판재를 자릅니다. 구멍을 먼저, 외곽을 나중에 일정한 높이로 각 루프를 자릅니다. 플라즈마 테이블에서 강판이나 알루미늄 판을 자를 때 사용합니다."
+  }
+}

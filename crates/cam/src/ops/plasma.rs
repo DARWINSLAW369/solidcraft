@@ -5,6 +5,14 @@
 //! and cuts the whole loop there, then rapids up to the travel height, where the post stops it.
 //! Holes are cut before the outlines round them, so a part is never cut free before its holes
 //! are. Closed cuts no wider than `small_hole_mm` are cut at a share of the feed.
+//!
+//! All holes are cut first, then all outlines. A part drawn inside another part's hole (a washer
+//! cut from the middle of a plate) has its outline cut after that hole has already dropped out;
+//! rare enough to leave for now.
+//!
+//! Each cut pierces right on its line, so the pierce crater lands on the part's edge. Plasma
+//! tables usually pierce in the scrap (outside an outline, inside a hole) and lead in; that is
+//! not done yet, and the notice says so.
 
 use solidcore_record::{Vec2, Vec3};
 use solidcraft_geom::prelude::*;
@@ -114,6 +122,10 @@ pub fn generate(op: &Operation, ctx: &Context) -> Result<(Toolpath, Notice)> {
     if slow > 0 {
         notice.value("small_holes_slowed", slow);
     }
+    notice.issue(Issue::info(
+        "lead_in",
+        "each cut pierces on its line (no pierce in the scrap and no lead-in yet): expect a pierce mark on the part's edge",
+    ));
     notice.issue(Issue::info(
         "torch_height",
         "the torch cuts at a fixed height above the sheet's top (no torch height control); set Z0 on the sheet",

@@ -1,0 +1,50 @@
+{
+  "format": "solidcraft-machine/1",
+  "id": "plasma_table",
+  "aliases": [
+    "plasma",
+    "torch_table"
+  ],
+  "summary": "A generic plasma table (a torch, no spindle) with a 1250 by 1250 mm bed. Set the bed, feeds and torch for your own table.",
+  "machine": {
+    "name": "Plasma table",
+    "vendor": "",
+    "model": "",
+    "post": "",
+    "kinematics": {
+      "kind": "three_axis"
+    },
+    "rapid_feed": 10000.0,
+    "rotary_rapid_deg_min": 3600.0,
+    "travel_min": null,
+    "travel_max": null,
+    "work_area": [
+      1250.0,
+      1250.0,
+      100.0
+    ],
+    "gantry_clearance": 0.0,
+    "spindle_rpm_min": 0.0,
+    "spindle_rpm_max": 0.0,
+    "spindle_power_w": 0.0,
+    "max_feed": 10000.0,
+    "tool_changer": {
+      "kind": "unknown"
+    },
+    "collets": [],
+    "rotary_capacity": null,
+    "laser": null,
+    "tcp": false,
+    "linearisation_tolerance": 0.01,
+    "max_rotary_step_deg": 5.0,
+    "plasma": {
+      "max_current_a": 45.0,
+      "thc": false
+    }
+  },
+  "options": [],
+  "sources": [],
+  "notes": [
+    "Generic: fill in your own table. The torch fires with M3 and stops with M5; the torch height is fixed (no THC) unless your control adds it."
+  ]
+}

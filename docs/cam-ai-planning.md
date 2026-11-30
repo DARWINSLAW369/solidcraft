@@ -62,9 +62,8 @@ Z1, from their public specifications) and reads them at start. `cam.machine.list
 machine models (the open "workholding and machine models in a job" draft, #16053), the Makera
 machines become entries in that format instead of a second one.
 
-A machine file can also describe someone's own machine. The first one contributed is a
-STARMACNC 6060 with a manual tool change, a Mach3 control and a rotary option along Y. Its
-sources say the numbers are the owner's own machine and settings, not a maker's specification.
+A machine file can also describe someone's own machine. Such a file stays with its owner (load it
+with `cam.machine.define`): one shop's numbers are not safe defaults for anyone else's machine.
 
 ## How cutting loads are estimated
 
