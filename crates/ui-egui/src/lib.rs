@@ -1913,6 +1913,20 @@ impl SolveApp {
         // A tool can be started outside the frame's scope (a direct `start`, a shortcut in
         // `logic`): build its hint in the user's language, not the thread default.
         let _language = solidcraft_ui_text::scope(&self.preferences.language);
+        // A 3D sketch tool opens what it needs itself: a
+        // sketch (on XY) when none is being edited, and 3D Sketch turned on in it.
+        if matches!(id, "sketch.line3d" | "sketch.arc3d" | "sketch.spline3d" | "sketch.point3d") {
+            if self.session.active_sketch.is_none()
+                && let Err(e) = self.run("sketch.create", serde_json::json!({"plane": "XY"}))
+            {
+                self.set_status(format!("3D Sketch: couldn't open a sketch: {e}"), true);
+                return;
+            }
+            if let Err(e) = self.run("sketch.options", serde_json::json!({"sketch_3d": true})) {
+                self.set_status(format!("3D Sketch: couldn't turn on 3D Sketch: {e}"), true);
+                return;
+            }
+        }
         if solidcraft_engine::panels::commands::is_command(id) {
             if let Err(why) = self.run(id, json!({})) {
                 self.set_status(why, true);

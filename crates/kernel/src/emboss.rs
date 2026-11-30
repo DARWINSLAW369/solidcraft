@@ -31,7 +31,10 @@ fn arr(v: Vec3) -> [f64; 3] {
 /// circles and its seam used twice).
 fn wall_angles(b: &Brep, face: usize, o: Vec3, axis: Vec3, radial: Vec3, tangent: Vec3) -> Option<(f64, f64)> {
     let f = b.faces.get(face)?;
-    let [Loop::Edges { edges }] = f.loops.as_slice() else { return None };
+    // The outer loop only: a wall already embossed keeps its earlier footprints as holes, and a
+    // second emboss beside them is read from the same outline (several embosses on one
+    // cylinder).
+    let Some(Loop::Edges { edges }) = f.loops.first() else { return None };
     if edges.len() != 4 {
         return None;
     }

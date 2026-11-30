@@ -577,9 +577,41 @@ fn cylinder_deboss_is_connected_and_unsupported_profile_failure_is_atomic() {
     run(&mut bad, "sketch.finish", json!({}));
     let saved = bad.doc.to_json();
     let v = exact_cylinder_volume(&bad);
-    assert!(bad.execute("solid.emboss", &json!({"sketch":"Circle Badge","face":[0,10,7.5],"depth":1,"targets":["Sleeve"]})).is_err());
-    assert_eq!(bad.doc.to_json(), saved);
-    assert_eq!(exact_cylinder_volume(&bad), v);
+    // A lone circle is taken as its two halves (merged regions), so it
+    // embosses now instead of being refused.
+    let _ = saved;
+    run(&mut bad, "solid.emboss", json!({"sketch":"Circle Badge","face":[0,10,7.5],"depth":1,"targets":["Sleeve"]}));
+    assert!(exact_cylinder_volume(&bad) > v + 3.0, "{}", exact_cylinder_volume(&bad) - v);
+}
+
+#[test]
+fn cylinder_takes_a_second_emboss_beside_the_first() {
+    // A second emboss on an embossed cylinder was refused as "clear of its
+    // seam" because the wall face now had the first footprint as a hole.
+    let mut s = cylinder_badge();
+    let before = exact_cylinder_volume(&s);
+    run(&mut s, "solid.emboss", json!({"sketch":"Badge","face":[0,10,7.5],"depth":1,"targets":["Sleeve"]}));
+    run(&mut s, "sketch.create", json!({"plane":{"origin":[0,-10,0],"x_dir":[1,0,0],"y_dir":[0,0,1]},"name":"Back Badge"}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[-2,5],"p1":[2,10]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.emboss", json!({"sketch":"Back Badge","face":[0,-10,7.5],"depth":1,"targets":["Sleeve"]}));
+    assert!((exact_cylinder_volume(&s) - before - 42.0).abs() < 0.04, "{}", exact_cylinder_volume(&s) - before);
+    assert_eq!(s.model.state().body("Sleeve").unwrap().body.shell_count(), 1);
+}
+
+#[test]
+fn cylinder_emboss_takes_overlapping_shapes_as_one() {
+    // Two overlapping rectangles split into three touching pieces, which
+    // were refused as "profile boundaries intersect or touch".
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius":"10 mm","height":"20 mm","body_name":"Sleeve"}));
+    run(&mut s, "sketch.create", json!({"plane":{"origin":[0,10,0],"x_dir":[-1,0,0],"y_dir":[0,0,1]},"name":"Rings"}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[-3,6],"p1":[1,10]}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0":[-1,8],"p1":[3,12]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let before = exact_cylinder_volume(&s);
+    run(&mut s, "solid.emboss", json!({"sketch":"Rings","face":[0,10,9],"depth":1,"targets":["Sleeve"]}));
+    assert!(exact_cylinder_volume(&s) > before + 20.0, "{}", exact_cylinder_volume(&s) - before);
 }
 
 #[test]
@@ -1258,7 +1290,8 @@ fn cylinder_auto_inference_refuses_ambiguity_curves_and_seam_crossing_atomically
     assert_eq!(s.doc.to_json(), before);
     run(&mut s, "solid.emboss", json!({"sketch":"Badge","depth":1,"targets":["Sleeve"]}));
     assert!(matches!(&s.doc.features.last().unwrap().kind,solidcraft_doc::FeatureKind::Emboss{face:Some(face),..} if face.body=="Sleeve"));
-    for circle in [false, true] {
+    // A lone circle embosses now (see the deboss test); the seam case stays.
+    for circle in [false] {
         let mut s = cylinder_badge();
         run(&mut s, "sketch.create", json!({"plane":{"origin":[0,10,0],"x_dir":[-1,0,0],"y_dir":[0,0,1]},"name":"Unsupported"}));
         if circle {

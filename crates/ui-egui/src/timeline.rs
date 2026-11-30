@@ -853,8 +853,9 @@ fn playback_ready(app: &SolveApp) -> Result<(), String> {
     if app.computing_since().is_some() || playback_blocked(app) {
         return Err(solidcraft_ui_text::tr("ui.history_play_finish_action").into());
     }
-    let n = app.session.doc.features.len();
-    if app.session.doc.marker.unwrap_or(n) >= n {
+    // At the end, Play starts again from the beginning (as a video player
+    // does) instead of being greyed out; only an empty history has nothing to play.
+    if app.session.doc.features.is_empty() {
         return Err(solidcraft_ui_text::tr("ui.history_play_roll_back").into());
     }
     Ok(())
@@ -871,6 +872,13 @@ pub(crate) fn request_playback(app: &mut SolveApp, action: PlaybackAction) -> Re
     playback_ready(app)?;
     let n = app.session.doc.features.len();
     let position = app.session.doc.marker.unwrap_or(n);
+    if position >= n {
+        // From the end: roll back to the start first; the playback then steps forward from there.
+        let revision = app.session.revision;
+        app.run_heavy("timeline.roll_to", json!({"position": 0}))?;
+        app.timeline_playback = Some(Playback { revision, position: 0, waiting: true, next_at: 0.0 });
+        return Ok(());
+    }
     app.timeline_playback = Some(Playback { revision: app.session.revision, position, waiting: false, next_at: 0.0 });
     Ok(())
 }
@@ -1611,10 +1619,8 @@ mod tests {
                 .collect()
         };
         let state = |pairs: [(&str, bool); 5]| pairs.map(|(c, on)| (c.to_owned(), on)).to_vec();
-        // At the end: only the steps back are on, and Play has nothing left to play.
-        assert_eq!(enabled(&h), state([("first", true), ("back", true), ("play", false), ("forward", false), ("last", false)]));
-        let play = crate::context_menu::items(&h.app, &folder).into_iter().find(|i| i.id == "ui.historyTransport" && i.label == "Play History");
-        assert_eq!(play.and_then(|i| i.tip).as_deref(), Some(solidcraft_ui_text::tr("ui.history_play_roll_back")), "Play says why it is off");
+        // At the end: the steps back are on, and Play starts again from the beginning.
+        assert_eq!(enabled(&h), state([("first", true), ("back", true), ("play", true), ("forward", false), ("last", false)]));
         // The bar's controls menu follows a separator.
         let items = crate::context_menu::items(&h.app, &folder);
         assert!(items.iter().any(|i| i.is_sep()) && items.iter().any(|i| i.id == "ui.historyPlayButton"));

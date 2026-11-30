@@ -4,6 +4,7 @@
 
 use crate::ui_kit::BackingTooltipExt as _;
 use serde_json::{Value, json};
+use solidcraft_engine::geom::prelude::*;
 
 use crate::SolveApp;
 use crate::dialogs::{Dialog, Kind, form_row};
@@ -34,10 +35,35 @@ pub fn open(app: &mut SolveApp, command: &str, path: String) {
         .ok()
         .and_then(|b| Some((b.get("width")?.as_f64()?, b.get("height")?.as_f64()?)))
         .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 1e-9 && *h > 1e-9);
+    // Start over the middle of the part, not at the sketch's zero point
+    // (which on a face can be off the part); the fields and handles move it from there.
+    let (x, y) = middle_of_part(app).unwrap_or((0.0, 0.0));
     app.dialog = Some(Dialog::new(
-        Kind::InsertDrawing(Place { command: command.to_string(), path, x: 0.0, y: 0.0, scale: 1.0, angle: 0.0, natural }),
+        Kind::InsertDrawing(Place { command: command.to_string(), path, x, y, scale: 1.0, angle: 0.0, natural }),
         Vec::new(),
     ));
+}
+
+/// The middle of the bodies' bounds, on the active sketch, rounded to 0.1 mm.
+fn middle_of_part(app: &mut SolveApp) -> Option<(f64, f64)> {
+    let sketch = app.session.active_sketch?;
+    let measured = app.session.execute("inspect.measure", &json!({})).ok()?;
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for b in measured.get("bodies")?.as_array()? {
+        for i in 0..3 {
+            lo[i] = lo[i].min(b["bbox"]["min"][i].as_f64()?);
+            hi[i] = hi[i].max(b["bbox"]["max"][i].as_f64()?);
+        }
+    }
+    if !lo.iter().chain(hi.iter()).all(|v| v.is_finite()) {
+        return None;
+    }
+    let state = crate::open_meshing::session_world(&app.session);
+    let ss = state.sketch(sketch)?;
+    let c = solidcore_record::Vec3::new((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0);
+    let q = ss.plane.to_local(c);
+    let round = |v: f64| (v * 10.0).round() / 10.0;
+    (q.x.is_finite() && q.y.is_finite()).then(|| (round(q.x), round(q.y)))
 }
 
 pub fn title(p: &Place) -> &'static str {
