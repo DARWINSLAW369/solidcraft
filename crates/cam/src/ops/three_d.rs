@@ -48,8 +48,8 @@ pub fn generate(op: &Operation, ctx: &Context) -> Result<(Toolpath, Notice)> {
         OpKind::MorphedSpiral { stepover } => morphed_spiral(op, ctx, *stepover),
         OpKind::Project {} => project(op, ctx),
         OpKind::Horizontal { stepover, direction } => horizontal(op, ctx, *stepover, *direction),
-        OpKind::SteepShallow { threshold_deg, steep_stepdown, shallow_stepover, angle_deg, steep_first } => {
-            steep_shallow(op, ctx, *threshold_deg, *steep_stepdown, *shallow_stepover, *angle_deg, *steep_first)
+        OpKind::SteepShallow { threshold_deg, steep_stepdown, shallow_stepover, angle_deg, steep_first, steep_direction } => {
+            steep_shallow(op, ctx, *threshold_deg, *steep_stepdown, *shallow_stepover, *angle_deg, *steep_first, *steep_direction)
         }
         _ => Err(CamError::Param("not a 3D operation".into())),
     }
@@ -556,6 +556,116 @@ fn run_surface_passes(
     Ok(())
 }
 
+/// Orders waterline passes so each starts at the end nearest to where the last one finished:
+/// an open pass may be reversed, a closed one starts at its nearest point. A pass waits only
+/// for the passes of the level above that lie within `reach` of it, so one wall is finished
+/// down to its bottom before the tool moves to another, and the tool steps down along the
+/// surface instead of retracting at every level.
+fn chain_nearest(levels: Vec<Vec<Pass>>, reach: f64) -> Vec<Pass> {
+    let xy = |p: &Vec3| Vec2::new(p.x, p.y);
+    let mut items: Vec<(usize, Pass)> = Vec::new();
+    for (k, level) in levels.into_iter().enumerate() {
+        items.extend(level.into_iter().map(|p| (k, p)));
+    }
+    let bounds: Vec<Aabb2> =
+        items.iter().map(|(_, p)| polyline::bounds_of(std::slice::from_ref(&p.points.iter().map(xy).collect::<Poly>()))).collect();
+    // Whether two passes come within `reach` of each other (vertex to segment, both ways).
+    let near = |a: &Pass, b: &Pass| {
+        let one_way = |a: &Pass, b: &Pass| {
+            a.points.iter().any(|p| {
+                b.points.windows(2).any(|w| polyline::point_segment(xy(p), xy(&w[0]), xy(&w[1])).0 <= reach)
+                    || b.points.len() == 1 && b.points.first().is_some_and(|q| xy(q).dist(xy(p)) <= reach)
+            })
+        };
+        one_way(a, b) || one_way(b, a)
+    };
+    let gap = |a: &Aabb2, b: &Aabb2| {
+        let dx = (a.min.x - b.max.x).max(b.min.x - a.max.x).max(0.0);
+        let dy = (a.min.y - b.max.y).max(b.min.y - a.max.y).max(0.0);
+        (dx * dx + dy * dy).sqrt()
+    };
+    // The passes each one waits for: those of the level above within reach.
+    let waits: Vec<Vec<usize>> = (0..items.len())
+        .map(|i| {
+            let (k, p) = &items[i];
+            items
+                .iter()
+                .enumerate()
+                .filter(|(j, (kj, q))| *kj + 1 == *k && gap(&bounds[i], &bounds[*j]) <= reach && near(p, q))
+                .map(|(j, _)| j)
+                .collect()
+        })
+        .collect();
+    let mut done = vec![false; items.len()];
+    let mut order: Vec<(usize, bool, usize)> = Vec::with_capacity(items.len());
+    let mut at: Option<Vec2> = None;
+    for _ in 0..items.len() {
+        // (pass, reversed, start index, distance)
+        let mut best: Option<(usize, bool, usize, f64)> = None;
+        for (i, (_, p)) in items.iter().enumerate() {
+            if done[i] || waits[i].iter().any(|j| !done[*j]) {
+                continue;
+            }
+            let Some(a) = at else {
+                best = Some((i, false, 0, 0.0));
+                break;
+            };
+            let mut consider = |rev: bool, start: usize, q: &Vec3| {
+                let d = xy(q).dist(a);
+                if best.is_none_or(|b| d < b.3) {
+                    best = Some((i, rev, start, d));
+                }
+            };
+            if p.closed {
+                for (s, q) in p.points.iter().enumerate() {
+                    consider(false, s, q);
+                }
+            } else {
+                if let Some(q) = p.points.first() {
+                    consider(false, 0, q);
+                }
+                if let Some(q) = p.points.last() {
+                    consider(true, 0, q);
+                }
+            }
+        }
+        // Every pass waits only for passes of a higher level, so one is always free.
+        let Some((i, rev, start, _)) = best else { break };
+        done[i] = true;
+        let p = &items[i].1;
+        at = if p.closed {
+            p.points.get(start)
+        } else if rev {
+            p.points.first()
+        } else {
+            p.points.last()
+        }
+        .map(xy);
+        order.push((i, rev, start));
+    }
+    let mut slots: Vec<Option<Pass>> = items.into_iter().map(|(_, p)| Some(p)).collect();
+    let mut out = Vec::with_capacity(order.len());
+    for (i, rev, start) in order {
+        let Some(mut p) = slots.get_mut(i).and_then(Option::take) else { continue };
+        if rev {
+            p.points.reverse();
+        }
+        if p.closed && start > 0 && p.points.len() > 2 {
+            let looped = p.points.first() == p.points.last();
+            if looped {
+                p.points.pop();
+            }
+            let s = start.min(p.points.len() - 1);
+            p.points.rotate_left(s);
+            if looped && let Some(f) = p.points.first().copied() {
+                p.points.push(f);
+            }
+        }
+        out.push(p);
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn waterline(
     op: &Operation,
@@ -616,10 +726,14 @@ fn waterline(
         }
         passes
     });
-    let passes: Vec<Pass> = per_level.into_iter().flatten().collect();
+    // Zigzag (`both`): passes chained wall by wall, joined along the surface up to a tool
+    // diameter apart.
+    let zigzag = direction == Direction::Both;
+    let passes: Vec<Pass> = if zigzag { chain_nearest(per_level, tool.radius() * 2.0) } else { per_level.into_iter().flatten().collect() };
+    let stay_down = if zigzag { (stepdown * 2.0).max(tool.radius() * 2.0) } else { stepdown * 2.0 };
     let lk = linker(op, ctx);
     let mut tp = Toolpath::new();
-    run_surface_passes(&lk, &mut tp, &passes, ctx, surf, &vtool, stepdown * 2.0)?;
+    run_surface_passes(&lk, &mut tp, &passes, ctx, surf, &vtool, stay_down)?;
     lk.retract_clearance(&mut tp)?;
     let mut notice = Notice::default();
     notice.value("levels", zs.len());
@@ -1074,6 +1188,7 @@ fn horizontal(op: &Operation, ctx: &Context, stepover: f64, direction: Direction
     Ok((tp, notice))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn steep_shallow(
     op: &Operation,
     ctx: &Context,
@@ -1082,11 +1197,12 @@ fn steep_shallow(
     shallow_stepover: f64,
     angle_deg: f64,
     steep_first: bool,
+    steep_direction: Direction,
 ) -> Result<(Toolpath, Notice)> {
     let vtool = ctx.virtual_tool();
     let threshold = if threshold_deg > 0.0 { threshold_deg } else { 45.0 };
     let surf = Surface::build(ctx, &vtool)?;
-    let steep = || waterline(op, ctx, steep_stepdown, Direction::Climb, (threshold, 90.0), true, Some(&surf));
+    let steep = || waterline(op, ctx, steep_stepdown, steep_direction, (threshold, 90.0), true, Some(&surf));
     let shallow = || parallel(op, ctx, shallow_stepover, angle_deg, Direction::Both, (0.0, threshold), Some(&surf));
     let (first, second) = if steep_first { (steep()?, shallow()?) } else { (shallow()?, steep()?) };
     let mut tp = first.0;

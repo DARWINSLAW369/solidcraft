@@ -303,6 +303,11 @@ pub enum OpKind {
         angle_deg: f64,
         #[serde(default = "yes")]
         steep_first: bool,
+        /// The waterlines' direction. `both` joins each level's end to the next level's
+        /// nearest end, reversing open passes, so the tool steps down along the surface
+        /// instead of retracting.
+        #[serde(default)]
+        steep_direction: Direction,
     },
     /// Continuous 4-axis finishing: the tool points at the rotary axis (the operation frame's
     /// x axis) and the surface is machined around it.

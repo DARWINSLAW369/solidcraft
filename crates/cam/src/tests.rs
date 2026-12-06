@@ -807,6 +807,41 @@ fn waterline_contours_of_a_box_are_rectangles_offset_by_the_radius() {
 }
 
 #[test]
+fn zigzag_waterlines_finish_one_wall_before_the_next() {
+    // Two boxes: climb waterlines go from one to the other at every level; zigzag ones run
+    // down one box, then the other, stepping down along the wall.
+    let mut two = box_mesh(Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 20.0, 10.0));
+    let b = box_mesh(Vec3::new(40.0, 0.0, 0.0), Vec3::new(60.0, 20.0, 10.0));
+    let base = two.positions.len() as u32;
+    two.positions.extend(b.positions);
+    two.normals.extend(b.normals);
+    two.triangles.extend(b.triangles.iter().map(|t| [t[0] + base, t[1] + base, t[2] + base]));
+    let mesh = DropMesh::new(&two);
+    let tool = ball(4.0);
+    let mut ctx = ctx_3d(&tool, &mesh, heights(10.0, 0.0));
+    ctx.stock = StockShape::Box { min: Vec3::new(-6.0, -6.0, 0.0), max: Vec3::new(66.0, 26.0, 10.0) };
+    let run = |direction| {
+        let o = op(OpKind::Contour3d { stepdown: 1.0, direction, slope_min_deg: 0.0, slope_max_deg: 90.0, flat_area_detection: false });
+        generate(&o, &ctx).unwrap().0
+    };
+    let rapids = |tp: &Toolpath| tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid).count();
+    let climb = run(crate::ops::Direction::Climb);
+    let zigzag = run(crate::ops::Direction::Both);
+    assert!(rapids(&zigzag) * 3 < rapids(&climb), "zigzag {} rapids, climb {}", rapids(&zigzag), rapids(&climb));
+    // The same levels are cut, and the first box is finished before the tool moves to the second.
+    let cut_len = |tp: &Toolpath| tp.moves.iter().filter(|m| m.kind == MoveKind::Cut).count();
+    assert!(cut_len(&zigzag) > 0 && close(cutting_bounds(&zigzag).0.z, cutting_bounds(&climb).0.z, 1e-9));
+    let side: Vec<bool> = zigzag.moves.iter().filter(|m| m.kind == MoveKind::Cut).map(|m| m.to.x > 30.0).collect();
+    assert_eq!(side.windows(2).filter(|w| w[0] != w[1]).count(), 1, "the tool goes between the boxes more than once");
+    // Joining levels along the wall does not cut into the boxes.
+    let cell = crate::simulate::stock_cell(&ctx.stock, 0.05).unwrap();
+    let mut stock = StockMap::new(&ctx.stock, cell).unwrap();
+    let model = model_map(&mesh, &stock.map, -1.0);
+    let rep = simulate(&mut stock, &tool, &zigzag, None, Some(&model), Some(&mesh), None, 0.05).unwrap();
+    assert_eq!(rep.gouge_cells, 0, "{rep:?}");
+}
+
+#[test]
 fn pocket3d_roughs_around_a_box_without_gouging_it() {
     let mesh = DropMesh::new(&box_mesh(Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 20.0, 10.0)));
     let tool = flat(6.0);
