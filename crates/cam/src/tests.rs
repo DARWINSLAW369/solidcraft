@@ -251,6 +251,225 @@ fn inward_family_fills_a_pocket() {
 }
 
 #[test]
+fn shrinking_a_region_never_loses_what_lies_deeper_than_the_step() {
+    use crate::offset::lost_more_than_offset_can;
+    // Two separate areas, and a band 10 mm wide: a shrink by 3.2 keeps the middle of each.
+    let a = rect(Vec2::new(0.0, 0.0), Vec2::new(20.0, 20.0));
+    let b = rect(Vec2::new(40.0, 0.0), Vec2::new(60.0, 20.0));
+    let two = polyline::normalize_set(&[a.clone(), b]);
+    let good = offset_set(&two, -3.2, 0.005).unwrap();
+    assert!(!lost_more_than_offset_can(&two, &good, 3.2, 0.005));
+    // An offset that dropped one of them (as a stitching failure on a jagged outline did, and
+    // the level's material was then left for the next level down to take at once) is caught.
+    let one = offset_set(&[a], -3.2, 0.005).unwrap();
+    assert!(lost_more_than_offset_can(&two, &one, 3.2, 0.005));
+    let hole: Vec<Vec2> = rect(Vec2::new(10.0, 10.0), Vec2::new(30.0, 30.0)).into_iter().rev().collect();
+    let band = polyline::normalize_set(&[rect(Vec2::new(0.0, 0.0), Vec2::new(40.0, 40.0)), hole]);
+    let kept = offset_set(&band, -3.2, 0.005).unwrap();
+    assert!(!lost_more_than_offset_can(&band, &kept, 3.2, 0.005));
+    // Losing the whole band is within the perimeter bound, but its middle is 5 mm from the edge.
+    assert!(lost_more_than_offset_can(&band, &[], 3.2, 0.005));
+    // A band thinner than two steps may vanish.
+    let thin_hole: Vec<Vec2> = rect(Vec2::new(3.0, 3.0), Vec2::new(37.0, 37.0)).into_iter().rev().collect();
+    let thin = polyline::normalize_set(&[rect(Vec2::new(0.0, 0.0), Vec2::new(40.0, 40.0)), thin_hole]);
+    assert!(!lost_more_than_offset_can(&thin, &[], 3.2, 0.005));
+    let fam = inward_family(&two, 3.2, 0.005, 100).unwrap();
+    assert!(fam.iter().skip(1).take(2).all(|ring| ring.len() == 2), "both areas keep their rings");
+}
+
+/// A pocket3d level as roughing sees it: the region of a bumpy cutter-location map below `z`
+/// (contours on a grid of `cell`, simplified, shrunk by a cell), for the `k`-th level of the
+/// seeded surface. Their outlines are jagged at the cell size, as real ones are.
+fn bumpy_level(seed: u64, k: usize) -> Vec<polyline::Poly> {
+    let mut s = seed.wrapping_mul(0x9E3779B97F4A7C15) ^ 77;
+    let mut rnd = || {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let bumps: Vec<(f64, f64, f64, f64)> = (0..12).map(|_| (rnd() * 80.0, rnd() * 60.0, 4.0 + rnd() * 14.0, (rnd() - 0.3) * 30.0)).collect();
+    let cell = 0.25 + rnd() * 0.3;
+    let b = solidcraft_geom::Aabb2 { min: Vec2::new(0.0, 0.0), max: Vec2::new(80.0, 60.0) };
+    let map = HeightMap::from_fn(b, cell, |p| bumps.iter().map(|(x, y, w, h)| h * (-((p.x - x).powi(2) + (p.y - y).powi(2)) / (w * w)).exp()).sum())
+        .unwrap();
+    let neg = HeightMap { z: map.z.iter().map(|v| -v).collect(), ..map.clone() };
+    let mut z = 0.0;
+    for j in 0..=k {
+        z = -10.0 + 3.0 * j as f64 + rnd();
+    }
+    let loops: Vec<_> = neg.contours(-z).iter().map(|l| polyline::simplify_closed(l, cell)).filter(|l| l.len() >= 3).collect();
+    polyline::normalize_set(&offset_set(&loops, -cell, cell * 0.1).unwrap_or(loops))
+}
+
+/// Distance from `p` to the nearest edge of any loop of `set`.
+fn distance_to_edges(set: &[polyline::Poly], p: Vec2) -> f64 {
+    let mut best = f64::INFINITY;
+    for l in set {
+        for (k, a) in l.iter().enumerate() {
+            let b = l[(k + 1) % l.len()];
+            let ab = b - *a;
+            let t = if ab.dot(ab) > 0.0 { ((p - *a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0) } else { 0.0 };
+            best = best.min((*a + ab * t).dist(p));
+        }
+    }
+    best
+}
+
+fn inside_set(set: &[polyline::Poly], p: Vec2) -> bool {
+    set.iter().filter(|l| polyline::contains(l, p)).count() % 2 == 1
+}
+
+#[test]
+fn pocket_rings_keep_every_point_deeper_than_the_stepover() {
+    // Roughing clears each level with rings, each the one before shrunk by the stepover. On
+    // the jagged outlines a cutter-location map gives, the shrink used to drop a loop or come
+    // back empty now and then: that level cut only its outer rings and left the middle, and
+    // the level below then took the material of both levels in one pass (a 3 mm stepdown
+    // became a 6 mm or deeper cut, across the full tool). These levels of seeded bumpy
+    // surfaces are ones where it happened. Every point more than a stepover (and a little)
+    // inside a ring must still be inside the next ring.
+    let (step, tol) = (3.2, 0.005);
+    for (seed, k) in [(28u64, 5usize), (61, 5), (121, 4), (127, 6), (202, 4), (323, 6), (339, 4), (386, 7)] {
+        let region = bumpy_level(seed, k);
+        let rings = inward_family(&region, step, tol, 40).unwrap();
+        for (r, pair) in rings.windows(2).enumerate() {
+            let (outer, inner) = (&pair[0], &pair[1]);
+            let mut lost: Option<(Vec2, f64)> = None;
+            for i in 0..400 {
+                for j in 0..300 {
+                    let p = Vec2::new(i as f64 * 0.2 + 0.1, j as f64 * 0.2 + 0.1);
+                    if !inside_set(outer, p) || inside_set(inner, p) {
+                        continue;
+                    }
+                    let d = distance_to_edges(outer, p);
+                    if d > step + 0.05 && lost.is_none_or(|(_, w)| d > w) {
+                        lost = Some((p, d));
+                    }
+                }
+            }
+            if let Some((p, d)) = lost {
+                panic!(
+                    "seed {seed} level {k}: ring {} dropped ({:.2}, {:.2}), {d:.2} mm inside ring {r} (more than the {step} mm stepover): that material is left for the next level down",
+                    r + 1,
+                    p.x,
+                    p.y
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn over_depth_finds_a_cut_deeper_than_the_stepdown() {
+    // A 40 × 20 × 10 block cut with a 6 mm flat at stepdown 1: three level passes along y = 5,
+    // 1 mm apart, are within the step; a pass along y = 15 straight at 3 mm deep is not, and
+    // is the only move reported (deeper than 110 % of the step, the whole tool in it).
+    let shape = StockShape::Box { min: Vec3::new(0.0, 0.0, -10.0), max: Vec3::new(40.0, 20.0, 0.0) };
+    let stock = StockMap::new(&shape, 0.2).unwrap();
+    let mut tp = Toolpath::new();
+    tp.rapid(Vec3::new(-5.0, 5.0, 5.0)).unwrap();
+    for k in 1..=3 {
+        let z = -(k as f64);
+        tp.cut(Vec3::new(-5.0, 5.0, z), 500.0).unwrap();
+        tp.cut(Vec3::new(45.0, 5.0, z), 500.0).unwrap();
+        tp.rapid(Vec3::new(45.0, 5.0, 5.0)).unwrap();
+        tp.rapid(Vec3::new(-5.0, 5.0, 5.0)).unwrap();
+    }
+    tp.rapid(Vec3::new(-5.0, 15.0, 5.0)).unwrap();
+    tp.cut(Vec3::new(-5.0, 15.0, -3.0), 500.0).unwrap();
+    tp.cut(Vec3::new(45.0, 15.0, -3.0), 500.0).unwrap();
+    let ops = [SimOperation { id: 1, name: "rough".into(), tool: flat(6.0), toolpath: std::sync::Arc::new(tp) }];
+    let found = crate::simulate::over_depth(&stock, &ops, &[Some(1.0)], 1.1, 0.1);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!((found[0].depth - 3.0).abs() < 1e-6 && found[0].width > 2.0, "{:?}", found[0]);
+    assert!((found[0].to.y - 15.0).abs() < 1e-9);
+    // Without a stepdown nothing is checked; with a larger step nothing is too deep.
+    assert!(crate::simulate::over_depth(&stock, &ops, &[None], 1.1, 0.1).is_empty());
+    assert!(crate::simulate::over_depth(&stock, &ops, &[Some(3.0)], 1.1, 0.1).is_empty());
+}
+
+/// A bumpy 80 × 60 mm terrain from `seed` (ten bumps and dips up to 15 mm, a 1 mm mesh) and
+/// the tolerance to rough it at, as the fuzzing that found the over-deep cuts made them.
+fn bumpy_terrain(seed: u64) -> (DropMesh, f64) {
+    let mut s = seed.wrapping_mul(0x9E3779B97F4A7C15) ^ 991;
+    let mut rnd = || {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let bumps: Vec<(f64, f64, f64, f64)> = (0..10).map(|_| (rnd() * 80.0, rnd() * 60.0, 5.0 + rnd() * 12.0, (rnd() - 0.4) * 25.0)).collect();
+    let h = |x: f64, y: f64| bumps.iter().map(|(bx, by, w, a)| a * (-((x - bx).powi(2) + (y - by).powi(2)) / (w * w)).exp()).sum::<f64>();
+    let (n, m) = (80usize, 60usize);
+    let mut pos = Vec::new();
+    for j in 0..=m {
+        for i in 0..=n {
+            pos.push(Vec3::new(i as f64, j as f64, h(i as f64, j as f64)));
+        }
+    }
+    let idx = |i: usize, j: usize| (j * (n + 1) + i) as u32;
+    let mut tris = Vec::new();
+    for j in 0..m {
+        for i in 0..n {
+            tris.push([idx(i, j), idx(i + 1, j), idx(i + 1, j + 1)]);
+            tris.push([idx(i, j), idx(i + 1, j + 1), idx(i, j + 1)]);
+        }
+    }
+    let tol = 0.02 + rnd() * 0.06;
+    (DropMesh::new(&Mesh { positions: pos, normals: Vec::new(), triangles: tris, ..Default::default() }), tol)
+}
+
+#[test]
+fn roughing_never_cuts_deeper_than_the_stepdown() {
+    // Roughing an 8 mm flat end mill down a bumpy terrain at a 3 mm stepdown, then replaying
+    // the program on the stock: no move may bite more than 10 % deeper than the stepdown
+    // across a quarter of the tool or more (`over_depth`). On these terrains, levels whose
+    // rings lost part of the region left it for the level below, which then cut 5 to 9 mm deep
+    // at once; on two of them the polygon offset cannot be made to hold at all and the grid
+    // shrink takes over.
+    use crate::simulate::over_depth;
+    let tool = flat(8.0);
+    for seed in [0u64, 4, 7, 24] {
+        let (mesh, tol) = bumpy_terrain(seed);
+        let mut ctx = ctx_3d(&tool, &mesh, heights(mesh.bounds.max.z + 2.0, mesh.bounds.min.z));
+        ctx.tolerance = tol;
+        let o =
+            op(OpKind::Pocket3d { stepover: 3.2, stepdown: 3.0, direction: Default::default(), flat_area_detection: false, order_by_depth: false });
+        let (tp, _) = generate(&o, &ctx).unwrap_or_else(|e| panic!("terrain {seed}: roughing failed: {e}"));
+        let stock = StockMap::new(&ctx.stock, 0.25).unwrap();
+        let ops = [SimOperation { id: 1, name: "rough".into(), tool: tool.clone(), toolpath: std::sync::Arc::new(tp) }];
+        let found = over_depth(&stock, &ops, &[Some(3.0)], 1.1, 0.25);
+        if let Some(f) = found.iter().max_by(|a, b| a.depth.total_cmp(&b.depth)) {
+            panic!(
+                "terrain {seed}: {} moves cut deeper than 3.3 mm; move {} to ({:.1}, {:.1}, {:.1}) cuts {:.2} mm deep, {:.1} mm into the tool",
+                found.len(),
+                f.move_index,
+                f.to.x,
+                f.to.y,
+                f.to.z,
+                f.depth,
+                f.width
+            );
+        }
+    }
+}
+
+#[test]
+fn the_grid_shrink_agrees_with_the_polygon_offset() {
+    // The fallback for outlines the polygon offset cannot stitch: on shapes it can, both give
+    // the same region to within a cell (step / 32).
+    let (step, tol) = (3.2, 0.005);
+    let a = rect(Vec2::new(0.0, 0.0), Vec2::new(20.0, 20.0));
+    let b = rect(Vec2::new(40.0, 0.0), Vec2::new(60.0, 30.0));
+    let hole: Vec<Vec2> = rect(Vec2::new(45.0, 10.0), Vec2::new(55.0, 20.0)).into_iter().rev().collect();
+    for set in [vec![a.clone()], polyline::normalize_set(&[a, b, hole])] {
+        let poly = offset_set(&set, -step, tol).unwrap();
+        let grid = crate::offset::shrink_on_grid(&set, step, tol).unwrap();
+        assert_eq!(grid.len(), poly.len(), "same loops");
+        let (ga, pa) = (polyline::set_area(&grid), polyline::set_area(&poly));
+        let perimeter: f64 = poly.iter().map(|p| polyline::perimeter(p)).sum();
+        assert!((ga - pa).abs() < perimeter * step / 32.0, "areas {ga:.2} vs {pa:.2}");
+    }
+}
+
+#[test]
 fn scanline_clips_to_region_with_hole() {
     let outer = rect(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
     let hole: Vec<Vec2> = rect(Vec2::new(4.0, 4.0), Vec2::new(6.0, 6.0)).into_iter().rev().collect();
