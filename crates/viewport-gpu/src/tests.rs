@@ -104,11 +104,8 @@ fn tessellation_without_surfaces_does_not_dispatch() {
 /// every other body of the chunk undrawn). No GPU needed.
 #[test]
 fn plan_drawable_refuses_what_pack_refuses() {
-    let plane = || EvalSurface::Plane {
-        origin: solidcore_tess::vec3(Vec3::ZERO),
-        du: solidcore_tess::vec3(Vec3::X),
-        dv: solidcore_tess::vec3(Vec3::Y),
-    };
+    let plane =
+        || EvalSurface::Plane { origin: solidcore_tess::vec3(Vec3::ZERO), du: solidcore_tess::vec3(Vec3::X), dv: solidcore_tess::vec3(Vec3::Y) };
     let face = |surface: Option<u32>| solidcore_tess::FacePlan {
         surface,
         uv: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
