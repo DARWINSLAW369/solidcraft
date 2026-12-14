@@ -1069,7 +1069,9 @@ pub(crate) fn scallop_with(op: &Operation, ctx: &Context, stepover: f64, directi
     } else {
         boundary
     };
-    let surf = Surface { boundary: held, map: HeightMap { origin: b.min, cell: 1.0, nx: 1, ny: 1, z: vec![BLOCKED] }, floor };
+    let map = HeightMap { origin: b.min, cell: 1.0, nx: 1, ny: 1, z: vec![BLOCKED] };
+    let slope_sigma = (tool.radius() * 0.2).max(map.cell * 2.0);
+    let surf = Surface { boundary: held, map, floor, slope: std::sync::OnceLock::new(), slope_sigma };
     let mut passes: Vec<Pass> = Vec::new();
     let mut last: Option<Vec2> = None;
     for (level, i) in rings.order() {
