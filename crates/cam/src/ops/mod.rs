@@ -949,6 +949,15 @@ pub fn sample_segment(a: Vec2, b: Vec2, step: f64) -> Vec<Vec2> {
     (0..=n).map(|k| a.lerp(b, k as f64 / n as f64)).collect()
 }
 
+/// The stock's extent in XY, for entries over an open side (a box stock only; none for a
+/// rotary or a lathe, whose stock is round).
+pub fn stock_xy(ctx: &Context) -> Option<(Vec2, Vec2)> {
+    match ctx.stock {
+        crate::setup::StockShape::Box { min, max } => Some((Vec2::new(min.x, min.y), Vec2::new(max.x, max.y))),
+        _ => None,
+    }
+}
+
 /// Orders loops for machining: by nesting depth descending (innermost first) when `inside_out`,
 /// then nearest-neighbour from the previous end.
 pub fn order_rings(rings: Vec<(usize, Poly)>, inside_out: bool) -> Vec<Poly> {

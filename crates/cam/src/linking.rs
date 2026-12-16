@@ -200,9 +200,19 @@ pub struct Linker<'a> {
     pub heights: ResolvedHeights,
     pub linking: Linking,
     pub tolerance: f64,
+    /// The stock's extent in XY (min, max), when known: where the tool's centre is past its edge
+    /// it is in air, so an entry there feeds straight down too.
+    pub stock_xy: Option<(Vec2, Vec2)>,
 }
 
 impl Linker<'_> {
+    /// Whether the tool centred at `xy` has its middle off the stock (an open side).
+    pub fn off_stock(&self, xy: Vec2) -> bool {
+        let Some((lo, hi)) = self.stock_xy else { return false };
+        let m = self.tool.radius() * 0.1;
+        xy.x < lo.x + m || xy.y < lo.y + m || xy.x > hi.x - m || xy.y > hi.y - m
+    }
+
     /// Appends a retract from the current position to the retract (or clearance) height.
     pub fn retract(&self, tp: &mut Toolpath) -> Result<()> {
         let Some(cur) = tp.last_position() else { return Ok(()) };
@@ -238,6 +248,8 @@ impl Linker<'_> {
     /// Enters the material at the start of `pass` (whose points are at the cutting level `z`),
     /// from `from_z` (the previous level's floor or the feed height), by the configured ramp.
     /// `region` is where the tool centre may be at this level.
+    /// Where the entry drops into a slot this toolpath has already cut at this level (any area,
+    /// any earlier pass) it feeds straight down (no helix or ramp); only an entry into uncut metal ramps.
     fn enter(&self, tp: &mut Toolpath, pass: &Pass, from_z: f64, region: Option<&[Poly]>) -> Result<()> {
         let Some(&start) = pass.points.first() else { return Ok(()) };
         let z = start.z;
@@ -253,6 +265,11 @@ impl Linker<'_> {
         if depth <= 1e-9 {
             // Already at the level: move straight in.
             tp.push(Move::new(MoveKind::Link, Vec3::new(entry_xy.x, entry_xy.y, z), f.cutting))?;
+        } else if !matches!(self.linking.ramp, Ramp::Plunge) && (self.off_stock(entry_xy) || cleared_at(tp, entry_xy, z, self.tool.radius())) {
+            // Dropping into a slot this level has already cut: straight down at the plunge feed,
+            // the middle of the tool in air.
+            self.approach(tp, entry_xy, from_z)?;
+            tp.push(Move::new(MoveKind::Plunge, Vec3::new(entry_xy.x, entry_xy.y, z), f.plunge))?;
         } else {
             match self.linking.ramp {
                 Ramp::Plunge => {
@@ -410,6 +427,29 @@ impl Linker<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether an entry at `xy` drops into metal the passes `cut` at level `z` have already cleared:
+/// the tool's centre lies inside a slot one of them has cut, so the middle of the tool (which
+/// cannot cut down) meets only air and at most a crescent at its edge is left, which the end
+/// teeth take as the feed goes down. Only an entry into solid metal needs a helix or a ramp.
+fn cleared_at(tp: &Toolpath, xy: Vec2, z: f64, r_tool: f64) -> bool {
+    if r_tool <= 0.0 {
+        return false;
+    }
+    let near = r_tool * 0.9;
+    // Every cutting move of this toolpath that runs along level `z`.
+    tp.moves.windows(2).any(|w| {
+        let (a, b) = (w[0].to, w[1].to);
+        w[1].is_cutting() && (a.z - z).abs() < 1e-6 && (b.z - z).abs() < 1e-6 && seg_dist(xy, Vec2::new(a.x, a.y), Vec2::new(b.x, b.y)) <= near
+    })
+}
+
+fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
+    let ab = b - a;
+    let len2 = ab.x * ab.x + ab.y * ab.y;
+    let t = if len2 > 0.0 { (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    p.dist(a + ab * t)
 }
 
 /// Whether a circle lies inside the region.

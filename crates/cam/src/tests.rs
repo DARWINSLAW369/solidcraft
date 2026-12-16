@@ -2031,6 +2031,34 @@ fn helix_entries_stay_inside_their_region() {
     }
 }
 
+/// 0.51: only an entry into uncut metal ramps. A second pass at the same level that starts
+/// in the slot the first one cut feeds straight down; one that starts in fresh metal helixes.
+#[test]
+fn entries_into_metal_already_cut_feed_straight_down() {
+    use crate::linking::{Linker, Linking, Pass, Ramp};
+    let tool = flat(6.0);
+    let heights = ResolvedHeights { clearance: 10.0, retract: 5.0, feed: 2.0, top: 0.0, bottom: -2.0 };
+    let linking = Linking { ramp: Ramp::Helix { diameter: 0.0, angle_deg: 2.0 }, stay_down_distance: 0.0, ..Default::default() };
+    let linker = Linker { tool: &tool, heights, linking, tolerance: 0.01, stock_xy: None };
+    let line = |y0: f64, y1: f64, x: f64| Pass { points: vec![Vec3::new(x, y0, -2.0), Vec3::new(x, y1, -2.0)], closed: false };
+    let ramps = |passes: &[Pass]| {
+        let mut tp = Toolpath::default();
+        linker.run(&mut tp, passes, None, 0.0).unwrap();
+        tp.moves.iter().filter(|m| m.kind == MoveKind::Ramp).count()
+    };
+    let first = ramps(&[line(0.0, 40.0, 0.0)]);
+    assert!(first > 0, "the first entry, into solid metal, ramps");
+    // The second pass starts 1 mm beside the first slot's path: its centre is in air.
+    assert_eq!(ramps(&[line(0.0, 40.0, 0.0), line(40.0, 0.0, 1.0)]), first, "no ramp into the cut slot");
+    // A pass 30 mm away starts in solid metal: it ramps too.
+    assert!(ramps(&[line(0.0, 40.0, 0.0), line(0.0, 40.0, 30.0)]) > first, "fresh metal still ramps");
+    // An entry with the tool's middle off the stock (an open side) is in air: no ramp.
+    let open = Linker { tool: &tool, heights, linking, tolerance: 0.01, stock_xy: Some((Vec2::new(0.0, 0.0), Vec2::new(50.0, 50.0))) };
+    let mut tp = Toolpath::default();
+    open.run(&mut tp, &[line(0.0, 40.0, -1.0)], None, 0.0).unwrap();
+    assert_eq!(tp.moves.iter().filter(|m| m.kind == MoveKind::Ramp).count(), 0, "entering off the stock needs no ramp");
+}
+
 #[test]
 fn kinds_list_their_defaults_and_fixed_choices() {
     use crate::ops::{OpKind, variants};

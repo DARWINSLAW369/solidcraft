@@ -65,7 +65,7 @@ pub fn generate(op: &Operation, ctx: &Context) -> Result<(Toolpath, Notice)> {
 }
 
 fn linker<'a>(op: &Operation, ctx: &'a Context) -> Linker<'a> {
-    Linker { tool: ctx.tool, heights: ctx.heights, linking: op.linking, tolerance: ctx.tolerance }
+    Linker { tool: ctx.tool, heights: ctx.heights, linking: op.linking, tolerance: ctx.tolerance, stock_xy: super::stock_xy(ctx) }
 }
 
 /// The loops of the geometry selection, or the stock outline.
@@ -226,8 +226,13 @@ pub fn pocket_level(
         if group.is_empty() {
             continue;
         }
-        let ordered = super::order_rings(group, inside_out);
+        // An area whose outer ring runs off the stock (an open side) is cut from the outside in,
+        // entering where the tool is in air: every later ring then drops into the slot beside
+        // it, so no ring needs a helix.
+        let open = group.iter().any(|(d, ring)| *d == 0 && ring.iter().any(|p| lk.off_stock(*p)));
+        let ordered = super::order_rings(group, inside_out && !open);
         let mut passes = Vec::new();
+        let mut first_open = open;
         for ring in ordered {
             // Holes (clockwise in the normalized region) are islands: the tool runs around them
             // the other way round, so orient by the ring's role.
@@ -237,6 +242,16 @@ pub fn pocket_level(
                 Some(l) => start_near(&oriented, l),
                 None => oriented,
             };
+            // The first ring of an open area starts where the tool is off the stock.
+            let oriented = match (first_open, oriented.iter().position(|p| lk.off_stock(*p))) {
+                (true, Some(k)) => {
+                    let mut r = oriented[k..].to_vec();
+                    r.extend_from_slice(&oriented[..k]);
+                    r
+                }
+                _ => oriented,
+            };
+            first_open = false;
             last = oriented.first().copied();
             passes.push(Pass { points: oriented.iter().map(|p| Vec3::new(p.x, p.y, z)).collect(), closed: true });
             count += 1;

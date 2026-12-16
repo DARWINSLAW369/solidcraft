@@ -57,7 +57,7 @@ pub fn generate(op: &Operation, ctx: &Context) -> Result<(Toolpath, Notice)> {
 }
 
 fn linker<'a>(op: &Operation, ctx: &'a Context) -> Linker<'a> {
-    Linker { tool: ctx.tool, heights: ctx.heights, linking: op.linking, tolerance: ctx.tolerance }
+    Linker { tool: ctx.tool, heights: ctx.heights, linking: op.linking, tolerance: ctx.tolerance, stock_xy: super::stock_xy(ctx) }
 }
 
 /// The CL map over the machining boundary, with a blocked border and blocked cells outside the
