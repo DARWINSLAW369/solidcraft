@@ -631,8 +631,16 @@ fn with_tabs(ring: &[Vec2], z: f64, bottom: f64, tabs: (u32, f64, f64), tol: f64
 
 fn chamfer(op: &Operation, ctx: &Context, width: f64, tip_offset: f64, side: Side) -> Result<(Toolpath, Notice)> {
     let tool = ctx.tool;
-    let crate::tool::ToolKind::Chamfer { tip_angle_deg } = tool.kind else {
-        return Err(CamError::Param("2D chamfer needs a chamfer mill".into()));
+    // A corner-rounding cutter rounds the edge (a fillet) instead: its pilot runs on the wall,
+    // its tip one round radius below the edge's top.
+    let round = match tool.kind {
+        crate::tool::ToolKind::CornerRound { round_radius } => Some(round_radius.clamp(1e-6, tool.radius())),
+        _ => None,
+    };
+    let tip_angle_deg = match tool.kind {
+        crate::tool::ToolKind::Chamfer { tip_angle_deg } => tip_angle_deg,
+        crate::tool::ToolKind::CornerRound { .. } => 90.0,
+        _ => return Err(CamError::Param("2D chamfer needs a chamfer mill or a corner-rounding cutter".into())),
     };
     let width = if width > 0.0 { width } else { 1.0 };
     let half = (tip_angle_deg * 0.5).to_radians();
@@ -643,8 +651,14 @@ fn chamfer(op: &Operation, ctx: &Context, width: f64, tip_offset: f64, side: Sid
     // The tool's cutting point on the chamfer's lower edge sits `tip_offset` above the tip:
     // the tip is radially tip_offset·tan(half) from the axis there... The tool centre offset from
     // the edge is the radius of the cone at the chamfer's lower edge plus the chamfer width.
-    let r_at_edge = tip_offset * half.tan() + width;
-    let z = ctx.heights.top - width / half.tan().max(1e-6) - tip_offset;
+    let r_at_edge = match round {
+        Some(rr) => (tool.radius() - rr).max(0.0),
+        None => tip_offset * half.tan() + width,
+    };
+    let z = match round {
+        Some(rr) => ctx.heights.top - rr,
+        None => ctx.heights.top - width / half.tan().max(1e-6) - tip_offset,
+    };
     let cl = contour_cl(&loops, side, r_at_edge, ctx.tolerance)?;
     let lk = linker(op, ctx);
     let mut tp = Toolpath::new();

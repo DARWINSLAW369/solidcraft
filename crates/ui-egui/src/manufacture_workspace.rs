@@ -119,8 +119,23 @@ pub fn start(app: &mut SolveApp, id: &str) -> bool {
         _ => {
             let tools: Vec<(u64, bool)> = m.tools.tools.iter().map(|t| (t.id, t.is_laser())).collect();
             id.strip_prefix("cam.operation.").filter(|k| !matches!(*k, "add" | "remove" | "list" | "kinds")).map(|k| {
-                let picked = crate::cam_editor::selection_geometry(app, if k == "tap" { "drill" } else { k }).map(|x| x.0);
-                kind_template(k, setup, tool, &tools, picked)
+                let picked = crate::cam_editor::selection_geometry(
+                    app,
+                    match k {
+                        "tap" => "drill",
+                        "fillet2d" => "chamfer2d",
+                        _ => k,
+                    },
+                )
+                .map(|x| x.0);
+                let mut call = kind_template(k, setup, tool, &tools, picked);
+                // A fillet starts with the library's corner-rounding cutter, when it has one.
+                if k == "fillet2d"
+                    && let Some(t) = m.tools.tools.iter().find(|t| matches!(t.kind, solidcraft_engine::cam::tool::ToolKind::CornerRound { .. }))
+                {
+                    call["tool"] = json!(t.id);
+                }
+                call
             })
         }
     };
@@ -128,6 +143,7 @@ pub fn start(app: &mut SolveApp, id: &str) -> bool {
     let new_kind = match id.strip_prefix("cam.operation.") {
         Some("add") => Some("pocket3d"),
         Some("tap") => Some("drill"),
+        Some("fillet2d") => Some("chamfer2d"),
         Some("set" | "remove" | "list" | "kinds" | "move" | "duplicate") | None => None,
         Some(k) => Some(k),
     };
@@ -184,6 +200,8 @@ fn kind_template(kind: &str, setup: Option<u64>, tool: Option<u64>, tools: &[(u6
     use solidcraft_engine::cam::ops::OpKind;
     let (kind_name, extra): (&str, Value) = match kind {
         "tap" => ("drill", json!({"cycle": "tap", "pitch": 1.0})),
+        // A fillet is a chamfer run with a corner-rounding cutter: the round is the tool's.
+        "fillet2d" => ("chamfer2d", json!({})),
         other => (other, json!({})),
     };
     let mut params =
@@ -220,7 +238,7 @@ fn kind_template(kind: &str, setup: Option<u64>, tool: Option<u64>, tools: &[(u6
         "laser_cut" | "laser_engrave" => tools.iter().find(|t| t.1).map(|t| t.0).or(tool),
         _ => tools.iter().find(|t| !t.1).map(|t| t.0).or(tool),
     };
-    let mut call = json!({"setup": setup, "tool": tool, "name": kind_name});
+    let mut call = json!({"setup": setup, "tool": tool, "name": if kind == "fillet2d" { "Fillet" } else { kind_name }});
     if let (Value::Object(c), Value::Object(p)) = (&mut call, params) {
         for (k, v) in p {
             c.insert(k, v);

@@ -631,6 +631,7 @@ fn tool_kind_name(t: &Tool) -> &'static str {
         crate::tool::ToolKind::Drill { .. } => "drill",
         crate::tool::ToolKind::SpotDrill { .. } => "spot drill",
         crate::tool::ToolKind::TaperedBall { .. } => "tapered ball end mill",
+        crate::tool::ToolKind::CornerRound { .. } => "corner-rounding cutter",
         crate::tool::ToolKind::Laser { .. } => "laser",
     }
 }

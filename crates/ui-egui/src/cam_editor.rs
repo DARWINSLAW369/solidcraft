@@ -1132,6 +1132,7 @@ fn tool_kind_default(kind: &str, diameter: f64) -> Value {
         "drill" => json!({"tip_angle_deg": 118.0}),
         "laser" => json!({"wavelength_nm": 445.0}),
         "tapered_ball" => json!({"tip_radius": (diameter * 0.25).max(0.1), "taper_angle_deg": 5.0}),
+        "corner_round" => json!({"round_radius": (diameter * 0.25).max(0.1)}),
         _ => json!({}),
     }
 }

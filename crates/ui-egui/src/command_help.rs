@@ -26,6 +26,7 @@ pub const DOCUMENTED: &[&str] = &[
     "cam.operation.drill",
     "cam.operation.engrave",
     "cam.operation.face",
+    "cam.operation.fillet2d",
     "cam.operation.flow",
     "cam.operation.geodesic",
     "cam.operation.horizontal",

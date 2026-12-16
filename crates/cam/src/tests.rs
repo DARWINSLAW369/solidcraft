@@ -2613,3 +2613,25 @@ fn accelerated_maps_recheck_marked_cells_and_cliffs() {
     assert_eq!(redo, want);
     assert_eq!(crate::accel::recheck(&map, &[]), want.iter().enumerate().map(|(k, w)| *w && k != 4).collect::<Vec<_>>());
 }
+
+#[test]
+fn a_corner_rounding_cutter_rounds_the_edge_with_its_pilot_on_the_wall() {
+    // A 40 mm square boss, its top at 10: an R2 corner rounder, 10 mm across, runs with its pilot
+    // (radius 5 - 2 = 3 mm) on the wall and its tip one round radius (2 mm) below the top.
+    let rounder = Tool::new(1, "R2", ToolKind::CornerRound { round_radius: 2.0 }, 10.0);
+    rounder.validate().unwrap();
+    assert!(close(rounder.profile(5.0), 2.0, 1e-9) && close(rounder.profile(3.0), 0.0, 1e-9));
+    let square = vec![vec![Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 40.0), Vec2::new(0.0, 40.0)]];
+    let ctx = ctx_2d(&rounder, square, heights(10.0, 0.0));
+    let o = op(OpKind::Chamfer2d { width: 0.0, tip_offset: 0.0, side: crate::ops::Side::Outside });
+    let (tp, notice) = generate(&o, &ctx).unwrap();
+    let cuts: Vec<Vec3> = tp.moves.iter().filter(|m| m.kind == MoveKind::Cut).map(|m| m.to).collect();
+    assert!(!cuts.is_empty(), "{notice:?}");
+    for p in &cuts {
+        assert!(close(p.z, 8.0, 1e-6), "the tip one round radius below the top: {p:?}");
+        // Along a side (away from the corners) the centre is the pilot's radius off the wall.
+        if p.x > 5.0 && p.x < 35.0 {
+            assert!(close(p.y, -3.0, 1e-3) || close(p.y, 43.0, 1e-3), "{p:?}");
+        }
+    }
+}

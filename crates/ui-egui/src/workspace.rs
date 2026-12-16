@@ -449,6 +449,7 @@ pub const SECTIONS: &[Section] = &[
             "cam.operation.trace",
             "cam.operation.engrave",
             "cam.operation.chamfer2d",
+            "cam.operation.fillet2d",
         ],
     },
     Section {

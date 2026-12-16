@@ -187,6 +187,7 @@ op_kind_cmd!(op_slot, "slot");
 op_kind_cmd!(op_trace, "trace");
 op_kind_cmd!(op_engrave, "engrave");
 op_kind_cmd!(op_chamfer2d, "chamfer2d");
+op_kind_cmd!(op_fillet2d, "chamfer2d");
 op_kind_cmd!(op_bore, "bore");
 op_kind_cmd!(op_circular, "circular");
 op_kind_cmd!(op_thread, "thread");
@@ -235,6 +236,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.trace", "Trace", op_trace).at("MANUFACTURE", "2D MILLING").icon("cam").params(OP_PARAMS),
     CommandSpec::new("cam.operation.engrave", "Engrave", op_engrave).at("MANUFACTURE", "2D MILLING").icon("cam").params(OP_PARAMS),
     CommandSpec::new("cam.operation.chamfer2d", "2D Chamfer", op_chamfer2d).at("MANUFACTURE", "2D MILLING").icon("cam").params(OP_PARAMS),
+    CommandSpec::new("cam.operation.fillet2d", "2D Fillet", op_fillet2d).at("MANUFACTURE", "2D MILLING").icon("cam").params(OP_PARAMS),
     CommandSpec::new("cam.operation.bore", "Bore", op_bore).at("MANUFACTURE", "DRILLING").icon("cam").params(OP_PARAMS),
     CommandSpec::new("cam.operation.circular", "Circular", op_circular).at("MANUFACTURE", "DRILLING").icon("cam").params(OP_PARAMS),
     CommandSpec::new("cam.operation.thread", "Thread Mill", op_thread).at("MANUFACTURE", "DRILLING").icon("cam").params(OP_PARAMS),
@@ -268,7 +270,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.laser_engrave", "Laser Engrave", op_laser_engrave).at("MANUFACTURE", "LASER").icon("cam").params(OP_PARAMS),
     CommandSpec::new("cam.tool.add", "Add Tool", tool_add).at("MANUFACTURE", "SETUP")
         .icon("cam")
-        .params("name; kind: flat | ball | bull | chamfer | drill | spot | tapered_ball; diameter (mm); corner_radius? (bull); tip_angle_deg? (chamfer, drill, spot; default 90 / 118); tip_radius? and taper_angle_deg? (tapered_ball); number? (T word); flute_length?, overall_length?, shank_diameter?, holder_diameter?, flutes?; feeds?: {spindle_rpm, cutting, plunge, ramp, lead_in, lead_out, retract, clockwise, coolant: flood | mist | air | through_tool | off}: adds a tool to the design's library. Returns the tool with its id"),
+        .params("name; kind: flat | ball | bull | chamfer | drill | spot | tapered_ball | corner_round; diameter (mm); corner_radius? (bull); round_radius (corner_round); tip_angle_deg? (chamfer, drill, spot; default 90 / 118); tip_radius? and taper_angle_deg? (tapered_ball); number? (T word); flute_length?, overall_length?, shank_diameter?, holder_diameter?, flutes?; feeds?: {spindle_rpm, cutting, plunge, ramp, lead_in, lead_out, retract, clockwise, coolant: flood | mist | air | through_tool | off}: adds a tool to the design's library. Returns the tool with its id"),
     CommandSpec::new("cam.tool.kit", "Tool Kit", tool_kit)
         .at("MANUFACTURE", "SETUP")
         .icon("cam")
@@ -400,11 +402,19 @@ fn tool_kind(p: &Value, cmd: &str, current: Option<ToolKind>) -> Result<ToolKind
         "drill" => ToolKind::Drill { tip_angle_deg: tip(118.0) },
         "spot" | "spot_drill" | "center_drill" | "centre_drill" => ToolKind::SpotDrill { tip_angle_deg: tip(90.0) },
         "laser" | "laser_beam" | "diode" => ToolKind::Laser { wavelength_nm: num(p, "wavelength_nm").unwrap_or(445.0) },
+        "corner_round" | "corner_rounding" | "radius_mill" => ToolKind::CornerRound {
+            round_radius: num(p, "round_radius").ok_or_else(|| bad(cmd, "a corner-rounding cutter needs `round_radius` (mm)"))?,
+        },
         "tapered_ball" | "taper_ball" | "tapered" => ToolKind::TaperedBall {
             tip_radius: num(p, "tip_radius").ok_or_else(|| bad(cmd, "a tapered ball tool needs `tip_radius`"))?,
             taper_angle_deg: num(p, "taper_angle_deg").unwrap_or(5.0),
         },
-        other => return Err(bad(cmd, format!("unknown tool kind `{other}`: flat | ball | bull | chamfer | drill | spot | tapered_ball | laser"))),
+        other => {
+            return Err(bad(
+                cmd,
+                format!("unknown tool kind `{other}`: flat | ball | bull | chamfer | drill | spot | tapered_ball | laser | corner_round"),
+            ));
+        }
     })
 }
 
@@ -1144,8 +1154,10 @@ fn operation_from(p: &Value, cmd: &str, base: Value, setup: &Setup, tools: &cam:
     match (&op.kind, &tool.kind) {
         (OpKind::Drill { .. }, ToolKind::Drill { .. } | ToolKind::SpotDrill { .. }) => {}
         (OpKind::Drill { .. }, _) => issues.push(Issue::info("tool_kind", "drilling with an end mill: fine for spotting or short holes")),
-        (OpKind::Chamfer2d { .. }, ToolKind::Chamfer { .. }) => {}
-        (OpKind::Chamfer2d { .. }, _) => issues.push(Issue::error("tool_kind", "2D chamfer needs a chamfer mill")),
+        (OpKind::Chamfer2d { .. }, ToolKind::Chamfer { .. } | ToolKind::CornerRound { .. }) => {}
+        (OpKind::Chamfer2d { .. }, _) => {
+            issues.push(Issue::error("tool_kind", "2D chamfer needs a chamfer mill (a corner-rounding cutter rounds the edge instead)"))
+        }
         (
             OpKind::Parallel { .. } | OpKind::Scallop { .. } | OpKind::Pencil { .. } | OpKind::MultiAxisContour { .. } | OpKind::Flow { .. },
             ToolKind::FlatEnd,

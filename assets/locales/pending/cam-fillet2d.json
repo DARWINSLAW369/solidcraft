@@ -1,0 +1,6 @@
+{
+  "en": {
+    "cmd.cam_operation_fillet2d": "2D Fillet",
+    "help.cam.operation.fillet2d": "Rounds the clicked edges with a corner-rounding cutter: its pilot runs along the wall, its tip one round radius below the edge. Use it to break sharp edges on outlines, holes and pockets."
+  }
+}

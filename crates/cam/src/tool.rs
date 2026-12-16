@@ -34,6 +34,11 @@ pub enum ToolKind {
         /// Wavelength, nm (445 for the blue diodes of desktop machines).
         wavelength_nm: f64,
     },
+    /// Corner-rounding cutter: a concave radius above a pilot; the diameter is the widest.
+    CornerRound {
+        /// The radius it leaves on the edge, mm.
+        round_radius: f64,
+    },
     /// Tapered ball end mill (for deep 5-axis finishing).
     TaperedBall {
         /// Radius of the ball tip; the shank widens above it at the taper angle.
@@ -143,7 +148,12 @@ impl Tool {
     /// Corner radius of the profile: 0 for a flat tool, the radius for a ball.
     pub fn corner_radius(&self) -> f64 {
         match self.kind {
-            ToolKind::FlatEnd | ToolKind::Chamfer { .. } | ToolKind::Drill { .. } | ToolKind::SpotDrill { .. } | ToolKind::Laser { .. } => 0.0,
+            ToolKind::FlatEnd
+            | ToolKind::Chamfer { .. }
+            | ToolKind::Drill { .. }
+            | ToolKind::SpotDrill { .. }
+            | ToolKind::Laser { .. }
+            | ToolKind::CornerRound { .. } => 0.0,
             ToolKind::BallEnd => self.radius(),
             ToolKind::BullNose { corner_radius } => corner_radius.clamp(0.0, self.radius()),
             ToolKind::TaperedBall { tip_radius, .. } => tip_radius.clamp(0.0, self.radius()),
@@ -178,6 +188,13 @@ impl Tool {
                     let z_t = rc - rc * a.sin();
                     z_t + (rho - tangent_rho) / a.tan().max(1e-9)
                 }
+            }
+            // A concave quarter circle from the pilot (the radius less the round) out to the
+            // full radius, one round radius up.
+            ToolKind::CornerRound { round_radius } => {
+                let rr = round_radius.clamp(1e-9, r);
+                let d = r - rho;
+                if d >= rr { 0.0 } else { (rr * rr - d * d).max(0.0).sqrt() }
             }
             _ => {
                 let rc = self.corner_radius();
@@ -237,6 +254,11 @@ impl Tool {
                     return Err(CamError::Param("the laser's wavelength must be positive".into()));
                 }
             }
+            ToolKind::CornerRound { round_radius } => {
+                if !(round_radius.is_finite() && round_radius > 0.0 && round_radius < self.radius()) {
+                    return Err(CamError::Param("the rounding radius must be between 0 and the tool radius".into()));
+                }
+            }
             ToolKind::FlatEnd | ToolKind::BallEnd => {}
         }
         let f = &self.feeds;
@@ -275,6 +297,10 @@ impl Tool {
                     let rc = tip_radius.clamp(1e-9, r);
                     let a = taper_angle_deg.clamp(0.0, 89.0).to_radians();
                     if h <= rc { (rc * rc - (rc - h) * (rc - h)).max(0.0).sqrt() } else { (rc + (h - rc) * a.tan()).min(r) }
+                }
+                ToolKind::CornerRound { round_radius } => {
+                    let rr = round_radius.clamp(1e-9, r);
+                    if h >= rr { r } else { r - (rr * rr - h * h).max(0.0).sqrt() }
                 }
                 _ => {
                     if h >= rc || rc <= 0.0 {
