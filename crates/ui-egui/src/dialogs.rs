@@ -1318,14 +1318,15 @@ impl Dialog {
                 Sel::Face { body, index, .. } => planar_face(s, body, *index).is_some(),
                 _ => true,
             };
-            let takes = |i: &SelInput| {
+            let active = d.active;
+            let takes = |k: usize, i: &SelInput| {
                 fits(i.accept, sel)
                     && (i.multi || i.items.is_empty())
                     && (planar_ok || i.accept & FACES != 0 || !matches!(sel, Sel::Face { .. }))
-                    && (i.accept != AXIS_PICKS || takes_as_axis(s, sel))
+                    && (i.accept != AXIS_PICKS || takes_as_axis_in(s, sel, k == active))
                     && !i.rejects(sel)
             };
-            if let Some(inp) = d.inputs.iter_mut().find(|i| takes(i)) {
+            if let Some(inp) = d.inputs.iter_mut().enumerate().find(|(k, i)| takes(*k, i)).map(|(_, i)| i) {
                 retain_profile_list_sketch(&d.kind, inp, sel);
                 if matches!(d.kind, Kind::Fillet { .. }) {
                     for x in crate::viewport::grouped_selection(s, sel) {
@@ -1791,7 +1792,7 @@ impl Dialog {
         if inp.rejects(&sel) {
             return None;
         }
-        (inp.accept != AXIS_PICKS || takes_as_axis(s, &sel)).then_some(sel)
+        (inp.accept != AXIS_PICKS || takes_as_axis_in(s, &sel, true)).then_some(sel)
     }
 
     /// A round edge where a 3D point is wanted stands for its centre: a construction point's
@@ -7163,8 +7164,17 @@ pub fn axis_of(app: &SolveApp, sel: &Sel) -> Option<(Vec3, Vec3)> {
             let ss = st.sketch(sid)?;
             let (pa, pb) = if let Some(i) = ss.sketch.curve_index(id) {
                 let c = ss.sketch.curves.get(i)?;
-                let solidcraft_engine::sketch::CurveKind::Line { a, b } = c.kind else { return None };
-                (ss.plane.to_world(ss.sketch.point(a)?), ss.plane.to_world(ss.sketch.point(b)?))
+                use solidcraft_engine::sketch::CurveKind;
+                match c.kind {
+                    CurveKind::Line { a, b } => (ss.plane.to_world(ss.sketch.point(a)?), ss.plane.to_world(ss.sketch.point(b)?)),
+                    // A circle or arc: through its centre, square to its sketch.
+                    CurveKind::Circle { c, .. } | CurveKind::Arc { c, .. } => {
+                        let o = ss.plane.to_world(ss.sketch.point(c)?);
+                        let n = solidcraft_engine::doc::construct::canonical_dir(ss.plane.normal().normalized()?);
+                        return (o.is_finite() && n.is_finite()).then_some((o, n));
+                    }
+                    _ => return None,
+                }
             } else {
                 let w = ss.sketch.wires.get(ss.sketch.wire_index(id)?)?;
                 if w.fit.len() != 2 {
@@ -7225,6 +7235,8 @@ pub(crate) fn round_axis(s: &Session, sel: &Sel) -> Option<(Vec3, Vec3)> {
                 FaceSurface::Cylinder { origin, axis, .. } => (origin, *axis),
                 FaceSurface::Cone { apex, axis, .. } => (apex, *axis),
                 FaceSurface::Torus { center, axis, .. } => (center, *axis),
+                // A flat face symmetric about a point (round, rectangle, hexagon...): its centre.
+                FaceSurface::Plane { .. } => kernel::face_center_axis(&b.body, *index).map(|(c, n)| (c, *n))?,
                 _ => return None,
             }
         }
@@ -7240,9 +7252,17 @@ fn round_axis_ref(app: &SolveApp, sel: &Sel) -> Option<Value> {
     round_axis(&app.session, sel)?;
     match sel {
         Sel::Edge { .. } if !is_straight_edge(&app.session, sel) => construct_ref(app, sel).ok(),
-        Sel::Face { .. } => construct_ref(app, sel).ok(),
+        Sel::Face { .. } if !is_flat_face(&app.session, sel) => construct_ref(app, sel).ok(),
         _ => None,
     }
+}
+
+/// Whether a face pick lies on a plane (its axis goes as a fixed line, not a reference).
+fn is_flat_face(s: &Session, sel: &Sel) -> bool {
+    let Sel::Face { body, index, .. } = sel else { return false };
+    let st = crate::open_meshing::session_world(s);
+    let Some(b) = st.body(body) else { return false };
+    matches!(solidcraft_engine::kernel::face_surface(&b.body, *index), Some(solidcraft_engine::kernel::FaceSurface::Plane { .. }))
 }
 
 fn is_straight_edge(s: &Session, sel: &Sel) -> bool {
@@ -7259,11 +7279,28 @@ fn is_straight_edge(s: &Session, sel: &Sel) -> bool {
 /// Whether an axis input (`selection::AXIS_PICKS`) takes this pick: an edge or face only where
 /// it has an axis (a straight or circular edge, a cylinder, cone or torus face).
 pub(crate) fn takes_as_axis(s: &Session, sel: &Sel) -> bool {
+    takes_as_axis_in(s, sel, false)
+}
+
+/// [`takes_as_axis`], where `active` says the axis input is the one being filled: only then a
+/// flat face (its centre) or a sketch circle or arc (its centre) is taken, so a click meant for
+/// another input (a body, a sketch) is never caught as an axis.
+pub(crate) fn takes_as_axis_in(s: &Session, sel: &Sel, active: bool) -> bool {
     match sel {
         Sel::Edge { .. } => is_straight_edge(s, sel) || round_axis(s, sel).is_some(),
+        Sel::Face { .. } if is_flat_face(s, sel) => active && round_axis(s, sel).is_some(),
         Sel::Face { .. } => round_axis(s, sel).is_some(),
+        Sel::SketchCurve { .. } => active || sketch_curve_is_line(s, sel),
         _ => true,
     }
+}
+
+/// Whether a sketch curve pick is a straight line (or not a curve of any sketch found).
+fn sketch_curve_is_line(s: &Session, sel: &Sel) -> bool {
+    let Sel::SketchCurve { id, sketch } = sel else { return false };
+    let st = crate::open_meshing::session_world(s);
+    let found = st.sketches.iter().filter(|ss| sketch.is_none_or(|k| k == ss.feature)).find_map(|ss| ss.sketch.curve_index(id).and_then(|i| ss.sketch.curves.get(i)).map(|c| c.kind.clone()));
+    found.is_none_or(|k| matches!(k, solidcraft_engine::sketch::CurveKind::Line { .. }))
 }
 
 /// A sketch curve picked as a revolve axis.
@@ -7284,6 +7321,9 @@ pub(crate) fn sketch_curve_axis(app: &SolveApp, sel: &Sel, profile_sketch: Optio
     if !origin.is_finite() || !dir.is_finite() {
         return Err(AXIS_PICK.into());
     }
+    if !is_sketch_line(app, sel) {
+        return Ok(json!({"origin": pt(origin), "dir": pt(dir)}));
+    }
     let same = profile_sketch.and_then(|sketch| profile_axis_line(app, sketch, id)).is_some_and(|line| same_axis(line, (origin, dir)));
     if same {
         Ok(json!(id))
@@ -7291,6 +7331,18 @@ pub(crate) fn sketch_curve_axis(app: &SolveApp, sel: &Sel, profile_sketch: Optio
         Ok(json!({"sketch": owner, "curve": id}))
     } else {
         Ok(json!({"origin": pt(origin), "dir": pt(dir)}))
+    }
+}
+
+/// Whether a sketch curve pick is a straight line (a circle or arc stands for its centre axis).
+fn is_sketch_line(app: &SolveApp, sel: &Sel) -> bool {
+    let Sel::SketchCurve { id, .. } = sel else { return false };
+    let st = crate::open_meshing::session_world(&app.session);
+    let Some(sid) = picks_sketch(app, std::slice::from_ref(sel), None) else { return false };
+    let Some(ss) = st.sketch(sid) else { return false };
+    match ss.sketch.curve_index(id).and_then(|i| ss.sketch.curves.get(i)) {
+        Some(c) => matches!(c.kind, solidcraft_engine::sketch::CurveKind::Line { .. }),
+        None => true,
     }
 }
 
@@ -7330,8 +7382,7 @@ pub(crate) fn axis_param(app: &SolveApp, sel: &Sel) -> Result<Value, String> {
     Ok(json!({"origin": pt(o), "dir": pt(dir)}))
 }
 
-const AXIS_PICK: &str =
-    "the axis must be an origin or construction axis, a sketch line, a straight or circular edge, or a cylinder, cone or torus face";
+const AXIS_PICK: &str = "the axis must be an origin or construction axis, a sketch line, circle or arc, a straight or circular edge, a cylinder, cone or torus face, or a flat face shaped like a circle, rectangle or regular polygon";
 
 /// Which profiles of a sketch a profile selection means.
 pub(crate) fn profile_indices(ss: &solidcraft_engine::doc::SolvedSketch, sel: &ProfileSel) -> Vec<usize> {
