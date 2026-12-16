@@ -561,6 +561,7 @@ pub(crate) fn file_rows(app: &SolveApp) -> Vec<app_bar::FileRow> {
     rows.push(row("file.send_to_slicer", app.tr("cmd.file_send_to_slicer"), "", "mesh_export", shown && crate::dialogs_save_mesh::available(app)));
     rows.push(row("file.export_step", app.tr_label("Export STEP…"), &key("file.export_step"), "export", shown));
     rows.push(row("file.export_view_dxf", app.tr_label("Export Current View as DXF…"), "", "export", shown));
+    rows.push(row("file.shop_drawing", app.tr_label("Shop Drawing…"), &key("file.shop_drawing"), "export", shown));
     rows.push(row("file.export_obj", app.tr_label("Export OBJ…"), &key("file.export_obj"), "export", shown));
     rows.push(row("export_glb", &format!("{}…", app.tr("ui.export_glb")), "", "export", shown));
     rows.push(row("file.export_urdf", app.tr_label("Export URDF…"), &key("file.export_urdf"), "export", shown));
@@ -619,6 +620,7 @@ pub(crate) fn run_file_row(app: &mut SolveApp, id: &str) {
         "file.export_3mf" => FileAction::Command("file.export_3mf").run(app),
         "file.export_step" => FileAction::Command("file.export_step").run(app),
         "file.export_view_dxf" => FileAction::Command("file.export_view_dxf").run(app),
+        "file.shop_drawing" => FileAction::Command("file.shop_drawing").run(app),
         "file.export_obj" => FileAction::Command("file.export_obj").run(app),
         "file.export_urdf" => FileAction::Command("file.export_urdf").run(app),
         "document.metadata" => FileAction::Command("document.metadata").run(app),
@@ -760,6 +762,10 @@ pub(crate) fn start_export(app: &mut SolveApp, id: &str) -> bool {
         "file.export_urdf" => ("urdf", false),
         "file.export_stl" => ("stl", true),
         "file.export_3mf" => ("3mf", true),
+        "file.shop_drawing" => {
+            shop_drawing(app);
+            return true;
+        }
         _ => return false,
     };
     // As the File menu's items: not while a file is being picked or loaded, or behind a bug report.
@@ -772,6 +778,11 @@ pub(crate) fn start_export(app: &mut SolveApp, id: &str) -> bool {
         export(app, extension);
     }
     true
+}
+
+/// File > Shop Drawing: the window with the sheet's preview.
+fn shop_drawing(app: &mut SolveApp) {
+    crate::shop_drawing_window::open(app);
 }
 
 /// Export to a file with extension `ext`, in `format` when the extension alone doesn't name it.

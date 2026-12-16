@@ -35,6 +35,8 @@ pub struct ToolbarCustom {
     pub quick_access: Vec<String>,
     /// The Customize Toolbar window is open (not kept).
     pub customizing: bool,
+    /// File > Shop Drawing's window, when open.
+    pub shop_drawing: Option<crate::shop_drawing_window::Form>,
 }
 
 /// Most commands the quick-access bar holds.

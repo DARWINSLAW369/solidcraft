@@ -157,6 +157,7 @@ pub(crate) use sheet::{
     DxfCurves, DxfText, FlangeType, ThenStep, bend_table_format, dxf_curves, dxf_layers, dxf_note_height, dxf_text, flange_edge, flange_edge_list,
     flange_position, flange_type, flat_reply, fold_points, fold_position, perforation_pattern, sheet_points, sheet_rule_name, then_list,
 };
+mod shop_drawing;
 mod silhouette;
 mod sketch;
 pub(crate) use sketch::author_path_for_rebind;
@@ -518,6 +519,7 @@ pub fn command_specs() -> Vec<&'static CommandSpec> {
     v.extend(drawing_sheet::COMMANDS.iter());
     v.extend(drawing_sketch::COMMANDS.iter());
     v.extend(drawing_view::COMMANDS.iter());
+    v.extend(shop_drawing::COMMANDS.iter());
     v.extend(settings::COMMANDS.iter());
     v.extend(diagnostics::COMMANDS.iter());
     v.extend(drawing_ui::COMMANDS.iter());
