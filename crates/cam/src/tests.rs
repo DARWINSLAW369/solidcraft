@@ -2613,3 +2613,38 @@ fn accelerated_maps_recheck_marked_cells_and_cliffs() {
     assert_eq!(redo, want);
     assert_eq!(crate::accel::recheck(&map, &[]), want.iter().enumerate().map(|(k, w)| *w && k != 4).collect::<Vec<_>>());
 }
+
+#[test]
+fn laser_cuts_step_down_each_pass_and_leave_tabs_on_the_outline() {
+    let laser = Tool { kind: crate::tool::ToolKind::Laser { wavelength_nm: 445.0 }, ..flat(0.2) };
+    let square = vec![vec![Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 40.0), Vec2::new(0.0, 40.0)]];
+    let ctx = ctx_2d(&laser, square, heights(3.0, 0.0));
+    let o = op(OpKind::LaserCut {
+        power: 1.0,
+        speed: 600.0,
+        passes: 3,
+        side: crate::ops::Side::On,
+        kerf: 0.0,
+        pass_depth: 1.0,
+        tabs: 4,
+        tab_width: 2.0,
+        air: true,
+    });
+    let (tp, notice) = generate(&o, &ctx).unwrap();
+    assert_eq!(notice.values.get("tabs").and_then(|v| v.as_u64()), Some(4), "{notice:?}");
+    // Three passes, the focus 1 mm lower each time.
+    let mut zs: Vec<f64> = tp.moves.iter().filter(|m| m.kind == MoveKind::Cut).map(|m| m.to.z).collect();
+    zs.sort_by(f64::total_cmp);
+    zs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    assert_eq!(zs, vec![1.0, 2.0, 3.0]);
+    // Each pass burns the 160 mm outline less the four 2 mm tabs.
+    let mut burned = 0.0;
+    let mut prev: Option<Vec3> = None;
+    for m in &tp.moves {
+        if let (Some(a), MoveKind::Cut) = (prev, m.kind) {
+            burned += a.dist(m.to);
+        }
+        prev = Some(m.to);
+    }
+    assert!((burned - 3.0 * (160.0 - 8.0)).abs() < 1e-6, "burned {burned}");
+}

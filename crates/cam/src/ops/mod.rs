@@ -421,6 +421,16 @@ pub enum OpKind {
         /// Kerf width (0: the laser tool's spot diameter).
         #[serde(default)]
         kerf: f64,
+        /// How far the focus goes down each pass after the first, mm (0: every pass at the
+        /// top). Needs a post that writes Z in laser mode.
+        #[serde(default)]
+        pass_depth: f64,
+        /// Tabs on each outline that hold the part in the sheet (0: none), evenly spaced.
+        #[serde(default)]
+        tabs: u32,
+        /// Width of each tab, mm (the beam is off across it).
+        #[serde(default = "laser_tab_width")]
+        tab_width: f64,
         #[serde(default = "yes")]
         air: bool,
     },
@@ -513,6 +523,9 @@ fn laser_cut_speed() -> f64 {
 }
 fn laser_engrave_speed() -> f64 {
     2000.0
+}
+fn laser_tab_width() -> f64 {
+    1.0
 }
 fn side_on() -> Side {
     Side::On
