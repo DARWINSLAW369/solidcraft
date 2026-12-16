@@ -2107,7 +2107,35 @@ fn prepare_one(
     let model_z = if model_bounds_op.is_empty() { stock_z } else { (model_bounds_op.min.z, model_bounds_op.max.z) };
     let mut heights = op.heights.resolve(stock_z, model_z).map_err(|e| engine_err(cmd, e))?;
     let band = (heights.bottom, heights.top);
-    let geometry = resolve_geometry(s, st, op, &to_op, &dir_to_op, model_mesh.as_ref(), band, &mut notice)?;
+    let mut geometry = resolve_geometry(s, st, op, &to_op, &dir_to_op, model_mesh.as_ref(), band, &mut notice)?;
+    if matches!(op.kind, OpKind::Face { .. }) && matches!(op.geometry, Geometry::Faces { .. }) {
+        // Facing clears the whole stock top: a picked face only says how deep. A top split by a
+        // groove or a pocket is several faces, and one of them alone left the rest standing.
+        geometry.loops.clear();
+        if let Some(fz) = geometry.face_z
+            && op.heights.bottom == FACE_BOTTOM
+        {
+            let fz = fz.min(heights.top);
+            heights.bottom = fz;
+            notice.value("bottom_from_face_mm", r3(fz));
+        }
+    }
+    if matches!(op.kind, OpKind::Contour2d { side: cam::ops::Side::Outside, .. })
+        && matches!(op.geometry, Geometry::Faces { .. })
+        && geometry.open.is_empty()
+        && !geometry.loops.is_empty()
+        && let Some(m) = model_mesh.as_ref()
+    {
+        // An outside profile goes round the part's whole outline, the solid block seen from above:
+        // a picked face's floor split by a groove underneath sent it up the groove as well.
+        let outline = cam::boundary::silhouette(m, op.tolerance)
+            .map_err(|e| engine_err(cmd, e))?
+            .into_iter()
+            .max_by(|a, b| cam::polyline::signed_area(a).abs().total_cmp(&cam::polyline::signed_area(b).abs()));
+        if let Some(outer) = outline.filter(|l| l.len() >= 3) {
+            geometry.loops = cam::polyline::normalize_set(&[outer]);
+        }
+    }
     if let Some(fz) = geometry.face_z
         && matches!(op.kind, OpKind::Pocket2d { .. } | OpKind::Adaptive2d { .. } | OpKind::Contour2d { .. })
         && op.heights.bottom == cam::linking::Heights::default().bottom
