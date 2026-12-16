@@ -1170,6 +1170,9 @@ preference_settings! {
     show_discord_button: bool = true, PAGE_GENERAL => check_id("prefs.show_discord_button");
     /// View orientation widget: original signed axes (default) or a custom body.
     navigator_style: NavigatorStyle = NavigatorStyle::default(), PAGE_NAVIGATION;
+    /// With no sketch open, a click on a body edge picks the edge even where a sketch line lies
+    /// on it (Select Other still offers the line). Off: the sketch line comes first, as before.
+    pick_edges_before_sketch_lines: bool = true, PAGE_NAVIGATION => check_id("prefs.pick_edges_before_sketch_lines");
     /// The custom view gizmo's colours: the theme's (themed) or the body's own (modeled).
     navigator_texture: NavigatorTexture = NavigatorTexture::default(), PAGE_NAVIGATION;
     /// The custom view gizmo has the orbit and roll arrows around it.

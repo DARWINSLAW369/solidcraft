@@ -1,0 +1,5 @@
+{
+  "en": {
+    "prefs.pick_edges_before_sketch_lines": "Clicking a body edge picks the edge, not a sketch line on it"
+  }
+}

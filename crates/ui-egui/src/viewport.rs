@@ -4072,8 +4072,22 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, other_sketch_points: bool, 
         .partition(|(dd, ..)| *dd + 1.0 < point_near);
     hits.splice(after_points..after_points, behind_points.into_iter().map(|x| x.1));
     hits.splice(0..0, woken.into_iter().map(|x| x.1));
-    hits.extend(bestv.hits());
-    hits.extend(beste.hits());
+    // A sketch line lying on a body's edge yields to the edge when no tool, dialog or sketch is
+    // open, so a click on the edge picks the edge (Select Other still offers the line); the
+    // body's corners keep their place before its edges. The preference keeps the sketch line
+    // first, as before.
+    let idle = app.tool.is_none() && app.dialog.is_none() && app.session.active_sketch.is_none();
+    let first_curve = hits.iter().position(|h| matches!(h, Hit::SketchCurve { .. }));
+    match first_curve.filter(|_| idle && app.preferences.pick_edges_before_sketch_lines) {
+        Some(at) => {
+            let body: Vec<Hit> = bestv.hits().chain(beste.hits()).collect();
+            hits.splice(at..at, body);
+        }
+        None => {
+            hits.extend(bestv.hits());
+            hits.extend(beste.hits());
+        }
+    }
     // Origin axes.
     let size = origin_size(app.cam.half_height());
     let mut besta = Near::new(all);
