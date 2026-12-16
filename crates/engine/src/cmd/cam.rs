@@ -1937,7 +1937,8 @@ fn resolve_geometry(
                         let tmax = pts.iter().map(|p| (*p - origin).dot(ax)).fold(f64::NEG_INFINITY, f64::max);
                         let tmin = pts.iter().map(|p| (*p - origin).dot(ax)).fold(f64::INFINITY, f64::min);
                         let a_op = dir_to_op(ax);
-                        let top = if a_op.z >= 0.0 { origin + ax * tmax } else { origin + ax * tmin };
+                        let top = hole_entry(&body.body, (origin, ax, radius), (tmin, tmax), *pt, |d| dir_to_op(d).z)
+                            .map_err(|why| bad(cmd, format!("{why} (near {pt:?})")))?;
                         if a_op.z.abs() < 0.999 {
                             notice.issue(Issue::warning("hole_not_aligned", format!("the hole at {pt:?} is not along the tool axis")));
                         }
@@ -1952,6 +1953,9 @@ fn resolve_geometry(
                     }
                     Some(solidcraft_kernel::FaceSurface::Plane { normal, point }) => {
                         let n = dir_to_op(normal.vec());
+                        if n.z <= -0.5 {
+                            return Err(bad(cmd, format!("the face at {pt:?} faces away from the tool: it cannot be cut from this setup")));
+                        }
                         if n.z.abs() < 0.99 {
                             notice.issue(Issue::warning(
                                 "face_not_level",
@@ -1991,7 +1995,20 @@ fn resolve_geometry(
                 g.loops = cam::polyline::normalize_set(&loops);
             }
             if !zs.is_empty() {
-                g.face_z = Some(zs.iter().sum::<f64>() / zs.len() as f64);
+                // Floors picked at different depths are cut to the shallowest, never an average
+                // that gouges one: a deeper floor wants its own operation.
+                let hi = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let lo = zs.iter().copied().fold(f64::INFINITY, f64::min);
+                if hi - lo > tol.max(1e-3) * 10.0 {
+                    notice.issue(Issue::warning(
+                        "floors_differ",
+                        format!(
+                            "floors {:.2} mm apart are picked together: all are cut to the shallowest; pick the deeper ones in their own operation",
+                            hi - lo
+                        ),
+                    ));
+                }
+                g.face_z = Some(hi);
             }
         }
         Geometry::Holes { points, diameter } => {
@@ -2015,8 +2032,10 @@ fn resolve_geometry(
                     let ax = axis.vec();
                     let tmax = pts.iter().map(|p| (*p - origin).dot(ax)).fold(f64::NEG_INFINITY, f64::max);
                     let tmin = pts.iter().map(|p| (*p - origin).dot(ax)).fold(f64::INFINITY, f64::min);
-                    let a_op = dir_to_op(ax);
-                    top = to_op(if a_op.z >= 0.0 { origin + ax * tmax } else { origin + ax * tmin });
+                    // The clicked face too must be a real hole, entered from its open end.
+                    let entry = hole_entry(&body.body, (origin, ax, radius), (tmin, tmax), *pt, |d| dir_to_op(d).z)
+                        .map_err(|why| bad(cmd, format!("{why} (near {pt:?})")))?;
+                    top = to_op(entry);
                     if d <= 0.0 {
                         d = 2.0 * radius;
                     }
@@ -2036,6 +2055,51 @@ fn resolve_geometry(
     }
     let _ = st;
     Ok(g)
+}
+
+/// What a round face really is, decided on the body's exact shape: a hole (air inside the
+/// cylinder, material all round it), a boss (material inside), or part of a circle (a rounded
+/// corner, a slot end: air on part of the ring outside it). For a hole, the end the tool comes in
+/// from: the end facing the tool (`up` gives a direction's height along the tool axis) when it
+/// is open, never a closed bottom. A point the kernel cannot classify leaves that test out.
+fn hole_entry(
+    body: &solidcraft_kernel::Body,
+    (origin, ax, radius): (Vec3, Vec3, f64),
+    (tmin, tmax): (f64, f64),
+    wall: Vec3,
+    up: impl Fn(Vec3) -> f64,
+) -> std::result::Result<Vec3, String> {
+    use solidcraft_kernel::PointClass;
+    let solid = |p: Vec3| matches!(body.classify_point(p), Ok(PointClass::Inside));
+    let air = |p: Vec3| matches!(body.classify_point(p), Ok(PointClass::Outside));
+    let w = wall - origin;
+    let radial = w - ax * w.dot(ax);
+    let rl = radial.dot(radial).sqrt();
+    let u = if rl > 1e-9 {
+        radial * (1.0 / rl)
+    } else {
+        let any = if ax.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+        let c = ax.cross(any);
+        c * (1.0 / c.dot(c).sqrt().max(1e-12))
+    };
+    let v = ax.cross(u);
+    let eps = (radius * 0.2).clamp(0.01, 0.2);
+    let mid = origin + ax * ((tmin + tmax) * 0.5);
+    if solid(mid + u * (radius - eps)) {
+        return Err(format!("that round face is the outside of a {:.2} mm boss, not a hole", 2.0 * radius));
+    }
+    for i in 0..8 {
+        let a = i as f64 * std::f64::consts::TAU / 8.0;
+        if air(mid + (u * a.cos() + v * a.sin()) * (radius + eps)) {
+            return Err(format!("that round face is not a full {:.2} mm hole (a rounded corner or a slot end)", 2.0 * radius));
+        }
+    }
+    let (hi, lo) = if up(ax) >= 0.0 { (tmax, tmin) } else { (tmin, tmax) };
+    let out = if hi >= lo { 1.0 } else { -1.0 };
+    if solid(origin + ax * (hi + out * eps)) {
+        return Err(format!("that {:.2} mm hole is closed on the tool's side: machine it in a setup from the other side", 2.0 * radius));
+    }
+    Ok(origin + ax * hi)
 }
 
 /// Generates one operation. `rest` is the stock map (WCS) after the previous operations.
