@@ -538,6 +538,62 @@ pub fn gouges(stock: &StockMap, model: &HeightMap, tol: f64) -> Vec<(usize, usiz
     out
 }
 
+/// The model as it is meant to come out: the cuts of the edge-break and engraving tools
+/// (chamfer mills and spot drills) and the laser's burns carved into it. Those cut past the
+/// model's sharp edges, or into its surface, on purpose, so the gouge check compares against
+/// this, not the bare model.
+pub fn carve_intended(model: &mut HeightMap, floor: f64, ops: &[SimOperation]) {
+    let mut carved = StockMap { map: model.clone(), bottom: floor, floor: None };
+    let mut any = false;
+    for op in ops {
+        // Laser burns are meant to go into (or through) the part, so they are carved in too.
+        if op.toolpath.laser || op.tool.is_laser() {
+            let mut prev: Option<Vec3> = None;
+            for m in &op.toolpath.moves {
+                if let (Some(a), Some((t, depth))) = (prev, burn(&op.tool, m, carved.map.cell)) {
+                    carved.cut(&t, a - Vec3::new(0.0, 0.0, depth), m.to - Vec3::new(0.0, 0.0, depth));
+                    any = true;
+                }
+                prev = Some(m.to);
+            }
+            continue;
+        }
+        if !matches!(op.tool.kind, crate::tool::ToolKind::Chamfer { .. } | crate::tool::ToolKind::SpotDrill { .. }) {
+            continue;
+        }
+        let mut prev: Option<Vec3> = None;
+        for m in &op.toolpath.moves {
+            if let Some(a) = prev
+                && m.feed > 0.0
+            {
+                carved.cut(&op.tool, a, m.to);
+                any = true;
+            }
+            prev = Some(m.to);
+        }
+    }
+    if any {
+        *model = carved.map;
+    }
+}
+
+/// What a laser move burns, as a flat cutter its width and how far below the move it reaches:
+/// only where its power is on (a mark at least two cells deep at full power, so it reads on the
+/// Z-map). `None` for a move that burns nothing.
+fn burn(tool: &Tool, m: &crate::toolpath::Move, cell: f64) -> Option<(Tool, f64)> {
+    if matches!(m.kind, MoveKind::Rapid | MoveKind::Link | MoveKind::Retract) {
+        return None;
+    }
+    if !(m.power > 0.0 && m.power.is_finite()) {
+        return None;
+    }
+    let t =
+        Tool { kind: crate::tool::ToolKind::FlatEnd, diameter: tool.diameter.max(0.25), flute_length: 200.0, overall_length: 200.0, ..tool.clone() };
+    let p = m.power.min(1.0);
+    let depth = (0.05 + 0.25 * p).max(cell.max(0.0) * 2.0 * p);
+    Some((t, depth))
+}
+
 /// The gouges as a mesh to draw over the stock: for each gouged column, its cell on the cut
 /// surface (lifted a little to show above it) and a wall up to where the model's surface is.
 pub fn gouge_mesh(stock: &StockMap, model: &HeightMap, tol: f64) -> Mesh {

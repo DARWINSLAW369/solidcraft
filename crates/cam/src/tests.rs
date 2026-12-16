@@ -2613,3 +2613,32 @@ fn accelerated_maps_recheck_marked_cells_and_cliffs() {
     assert_eq!(redo, want);
     assert_eq!(crate::accel::recheck(&map, &[]), want.iter().enumerate().map(|(k, w)| *w && k != 4).collect::<Vec<_>>());
 }
+
+#[test]
+fn chamfer_cuts_and_laser_burns_are_carved_into_the_model_not_counted_as_gouges() {
+    // A flat 10 mm model; a chamfer mill run along one line and a laser line across it. The gouge
+    // check compares the stock with the model as it is meant to come out, so both are carved in.
+    let bounds = crate::polyline::bounds(&[Vec2::new(0.0, 0.0), Vec2::new(40.0, 20.0)]);
+    let flat_model = HeightMap::new(bounds, 0.5, 10.0).unwrap();
+    let chamfer = Tool::new(1, "chamfer", ToolKind::Chamfer { tip_angle_deg: 90.0 }, 6.0);
+    let mut edge = Toolpath::new();
+    edge.rapid(Vec3::new(5.0, 5.0, 12.0)).unwrap();
+    edge.cut(Vec3::new(5.0, 5.0, 9.0), 500.0).unwrap();
+    edge.cut(Vec3::new(35.0, 5.0, 9.0), 1000.0).unwrap();
+    let laser = Tool { kind: ToolKind::Laser { wavelength_nm: 445.0 }, ..flat(0.2) };
+    let mut line = Toolpath::new();
+    line.laser = true;
+    line.rapid(Vec3::new(5.0, 15.0, 10.0)).unwrap();
+    line.push(crate::toolpath::Move::new(MoveKind::Cut, Vec3::new(35.0, 15.0, 10.0), 2000.0).with_power(1.0)).unwrap();
+    let ops = vec![
+        SimOperation { id: 1, name: "chamfer".into(), tool: chamfer, toolpath: std::sync::Arc::new(edge) },
+        SimOperation { id: 2, name: "laser".into(), tool: laser, toolpath: std::sync::Arc::new(line) },
+    ];
+    let mut model = flat_model.clone();
+    crate::simulate::carve_intended(&mut model, 0.0, &ops);
+    let at = |m: &HeightMap, x: f64, y: f64| m.get((x / m.cell).round() as usize, (y / m.cell).round() as usize).unwrap();
+    assert!(at(&model, 20.0, 5.0) <= 9.0 + 1e-9, "the chamfer's cut is carved in: {}", at(&model, 20.0, 5.0));
+    assert!(at(&model, 20.0, 15.0) < 10.0 - 0.1, "the laser marks: {}", at(&model, 20.0, 15.0));
+    // Away from the cuts the model is untouched.
+    assert!((at(&model, 20.0, 10.0) - 10.0).abs() < 1e-9);
+}

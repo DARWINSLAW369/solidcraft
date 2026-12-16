@@ -2647,10 +2647,13 @@ fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         Some(cam::dropcutter::DropMesh::from_meshes(fixtures.iter().map(|(_, m)| transform_mesh(m, to_wcs)).collect::<Vec<_>>().iter()))
     };
-    let model_map = cam::simulate::model_map(&model, &stock.map, shape.bounds().min.z - 1.0);
+    let mut model_map = cam::simulate::model_map(&model, &stock.map, shape.bounds().min.z - 1.0);
     let initial = stock.volume();
     // The depth check replays the whole program on the starting stock first.
     let (program, _, _) = sim_program(s, &st)?;
+    // A chamfer, an engraving or a laser burn cuts past the model's sharp edge or into its
+    // surface on purpose: not a gouge in the report either, the same as on screen.
+    cam::simulate::carve_intended(&mut model_map, shape.bounds().min.z - 1.0, &program);
     let (over_depth, steps) = program_over_depth(&st, &program, &stock);
     // What the setup starts from: a surface is uncut only where its operations came down.
     let start_z = stock.map.z.clone();
@@ -2877,7 +2880,11 @@ fn simulate_show(s: &mut Session, p: &Value) -> Result<Value> {
         let meshes = setup_meshes(s, &st, 0.05, false)?;
         let model_map = (!meshes.is_empty()).then(|| {
             let model = cam::dropcutter::DropMesh::from_meshes(meshes.iter().map(|(_, m)| transform_mesh(m, to_wcs)).collect::<Vec<_>>().iter());
-            cam::simulate::model_map(&model, &stock.map, floor)
+            let mut mm = cam::simulate::model_map(&model, &stock.map, floor);
+            // A chamfer, an engraving or a laser burn cuts past the model's sharp edge or into
+            // its surface on purpose: not a gouge.
+            cam::simulate::carve_intended(&mut mm, floor, &ops);
+            mm
         });
         // The depth check on the stock `cam.simulate` uses (its grid, not the view's), so the
         // view marks exactly the moves the report counts.
