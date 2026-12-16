@@ -7299,7 +7299,11 @@ pub(crate) fn takes_as_axis_in(s: &Session, sel: &Sel, active: bool) -> bool {
 fn sketch_curve_is_line(s: &Session, sel: &Sel) -> bool {
     let Sel::SketchCurve { id, sketch } = sel else { return false };
     let st = crate::open_meshing::session_world(s);
-    let found = st.sketches.iter().filter(|ss| sketch.is_none_or(|k| k == ss.feature)).find_map(|ss| ss.sketch.curve_index(id).and_then(|i| ss.sketch.curves.get(i)).map(|c| c.kind.clone()));
+    let found = st
+        .sketches
+        .iter()
+        .filter(|ss| sketch.is_none_or(|k| k == ss.feature))
+        .find_map(|ss| ss.sketch.curve_index(id).and_then(|i| ss.sketch.curves.get(i)).map(|c| c.kind.clone()));
     found.is_none_or(|k| matches!(k, solidcraft_engine::sketch::CurveKind::Line { .. }))
 }
 
