@@ -84,6 +84,28 @@ pub fn set_contains(set: &[Poly], q: Vec2) -> bool {
     set.iter().map(|p| crossings(p, q)).sum::<usize>() % 2 == 1
 }
 
+/// Where the loops of `set` cross the line at height `y`, sorted: worked out once for a row of
+/// points, which [`row_contains`] then tests without walking the loops again.
+pub fn row_crossings(set: &[Poly], y: f64) -> Vec<f64> {
+    let mut xs = Vec::new();
+    for p in set {
+        let n = p.len();
+        for i in 0..n {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            if (a.y > y) != (b.y > y) {
+                xs.push(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
+            }
+        }
+    }
+    xs.sort_by(f64::total_cmp);
+    xs
+}
+
+/// [`set_contains`] for a point on the row whose crossings are `xs`.
+pub fn row_contains(xs: &[f64], x: f64) -> bool {
+    (xs.len() - xs.partition_point(|c| *c <= x)) % 2 == 1
+}
+
 /// Depth of a loop in the nesting of a set: how many other loops contain its first point.
 pub fn nesting_depth(set: &[Poly], i: usize) -> usize {
     let Some(q) = set.get(i).and_then(|p| p.first()) else { return 0 };

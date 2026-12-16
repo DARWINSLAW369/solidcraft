@@ -88,9 +88,13 @@ impl Surface {
         let bounds = b.inflated(cell * 2.0);
         let mut map = ctx.cl_map(tool, &bounds, floor)?;
         let (nx, ny) = (map.nx, map.ny);
+        // The boundary's crossings worked out once per row, not walked again for every cell.
+        let (oy, cell) = (map.origin.y, map.cell);
+        let rows: Vec<Vec<f64>> = (0..ny).map(|j| polyline::row_crossings(&boundary, oy + j as f64 * cell)).collect();
         map.fill(|i, j, p, z| {
             let border = i == 0 || j == 0 || i + 1 == nx || j + 1 == ny;
-            if border || !polyline::set_contains(&boundary, p) { BLOCKED } else { z }
+            let inside = rows.get(j).is_some_and(|xs| polyline::row_contains(xs, p.x));
+            if border || !inside { BLOCKED } else { z }
         });
         // The slope is smoothed over a fifth of the tool radius: grid noise of a few tenths of a
         // degree otherwise moves a slope limit's line by millimetres where the slope changes

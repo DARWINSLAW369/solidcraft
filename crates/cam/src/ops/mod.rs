@@ -726,6 +726,116 @@ pub struct ResolvedGeometry {
     pub chain_b: Vec<Vec3>,
 }
 
+/// A model's top surface on a height-map grid, widened by the tool's radius, with the tool's
+/// shape as a list of cell offsets: the cutter-location height at a cell is the highest of the
+/// surface under the tool less the tool's profile there.
+struct PixelSurface {
+    origin: Vec2,
+    cell: f64,
+    nx: usize,
+    ny: usize,
+    /// The highest point stamped into each cell (its exact place, so the tool's reach is
+    /// measured to it, not to the cell's centre).
+    top: Vec<Vec3>,
+    shape: Vec<(isize, isize)>,
+    tool: Tool,
+}
+
+impl PixelSurface {
+    fn new(mesh: &DropMesh, map: &HeightMap, tool: &Tool, floor: f64) -> PixelSurface {
+        let cell = map.cell;
+        let r = tool.radius();
+        let pad = ((r / cell).ceil() as usize).saturating_add(1);
+        let (nx, ny) = (map.nx + 2 * pad, map.ny + 2 * pad);
+        let origin = map.origin - Vec2::new(pad as f64 * cell, pad as f64 * cell);
+        let mut top = vec![Vec3::new(0.0, 0.0, f64::NEG_INFINITY); nx.saturating_mul(ny)];
+        let idx = |p: Vec2| -> Option<usize> {
+            let (fi, fj) = (((p.x - origin.x) / cell).round(), ((p.y - origin.y) / cell).round());
+            (fi.is_finite() && fj.is_finite() && fi >= 0.0 && fj >= 0.0 && (fi as usize) < nx && (fj as usize) < ny)
+                .then(|| fj as usize * nx + fi as usize)
+        };
+        for t in &mesh.tris {
+            if t.iter().all(|v| v.z < floor) {
+                continue;
+            }
+            // The edges, every quarter cell: walls and thin ridges reach the cells they pass over.
+            for e in 0..3 {
+                let (a, b) = (t[e], t[(e + 1) % 3]);
+                let n = ((Vec2::new(b.x - a.x, b.y - a.y).len() / (cell * 0.25)).ceil() as usize).min(100_000);
+                for k in 0..=n {
+                    let q = if n == 0 { a } else { a.lerp(b, k as f64 / n as f64) };
+                    if let Some(c) = idx(Vec2::new(q.x, q.y))
+                        && q.z > top[c].z
+                    {
+                        top[c] = q;
+                    }
+                }
+            }
+            // The cell centres inside the triangle: its plane there.
+            let d = (t[1].x - t[0].x) * (t[2].y - t[0].y) - (t[2].x - t[0].x) * (t[1].y - t[0].y);
+            if d.abs() < 1e-12 {
+                continue;
+            }
+            let (lo_x, hi_x) = (t[0].x.min(t[1].x).min(t[2].x), t[0].x.max(t[1].x).max(t[2].x));
+            let (lo_y, hi_y) = (t[0].y.min(t[1].y).min(t[2].y), t[0].y.max(t[1].y).max(t[2].y));
+            let i0 = ((lo_x - origin.x) / cell).ceil().max(0.0) as usize;
+            let j0 = ((lo_y - origin.y) / cell).ceil().max(0.0) as usize;
+            let i1 = (((hi_x - origin.x) / cell).floor().max(-1.0) as isize).min(nx as isize - 1);
+            let j1 = (((hi_y - origin.y) / cell).floor().max(-1.0) as isize).min(ny as isize - 1);
+            for j in j0 as isize..=j1 {
+                for i in i0 as isize..=i1 {
+                    let (x, y) = (origin.x + i as f64 * cell, origin.y + j as f64 * cell);
+                    let u = ((x - t[0].x) * (t[2].y - t[0].y) - (t[2].x - t[0].x) * (y - t[0].y)) / d;
+                    let v = ((t[1].x - t[0].x) * (y - t[0].y) - (x - t[0].x) * (t[1].y - t[0].y)) / d;
+                    if u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9 {
+                        let z = t[0].z + u * (t[1].z - t[0].z) + v * (t[2].z - t[0].z);
+                        let c = j as usize * nx + i as usize;
+                        if z > top[c].z {
+                            top[c] = Vec3::new(x, y, z);
+                        }
+                    }
+                }
+            }
+        }
+        let k = pad as isize;
+        let mut shape = Vec::new();
+        for dj in -k..=k {
+            for di in -k..=k {
+                // A cell's point lies within half a cell of its centre either way.
+                if (di as f64).hypot(dj as f64) * cell <= r + cell * 0.875 {
+                    shape.push((di, dj));
+                }
+            }
+        }
+        PixelSurface { origin, cell, nx, ny, top, shape, tool: tool.clone() }
+    }
+
+    /// The tip's height at `p` (a cell of the map), `None` when nothing lies under the tool.
+    fn cl(&self, p: Vec2) -> Option<f64> {
+        let i = ((p.x - self.origin.x) / self.cell).round() as isize;
+        let j = ((p.y - self.origin.y) / self.cell).round() as isize;
+        let mut best = f64::NEG_INFINITY;
+        let r = self.tool.radius();
+        for &(di, dj) in &self.shape {
+            let (a, b) = (i + di, j + dj);
+            if a < 0 || b < 0 || a as usize >= self.nx || b as usize >= self.ny {
+                continue;
+            }
+            let q = self.top[b as usize * self.nx + a as usize];
+            if q.z <= best {
+                continue;
+            }
+            // The stamped points lie up to a quarter cell apart along an edge: reach half that
+            // further, so a wall's corner between two samples is never missed (never a gouge).
+            let rho = (q.x - p.x).hypot(q.y - p.y);
+            if rho <= r + self.cell * 0.125 {
+                best = best.max(q.z - self.tool.profile(rho.min(r)));
+            }
+        }
+        best.is_finite().then_some(best)
+    }
+}
+
 /// `tool` grown by `by` all round (same kind, a bull nose's corner grown with it): its surface
 /// offset by `by`, so its tip sits `by` below the grown tool's when they share a centre.
 fn grow_tool(tool: &Tool, by: f64) -> Tool {
@@ -795,7 +905,10 @@ impl Context<'_> {
     /// under the cell limit over `bounds`.
     pub fn cell_for(&self, bounds: &Aabb2) -> f64 {
         let size = bounds.size();
-        let mut cell = (self.tolerance * 4.0).max(0.02);
+        // Finer than a tenth of the tool's radius adds nothing the tool can follow (the passes
+        // drop the tool exactly; the map serves the slopes, the blocking and the links), but never
+        // coarser than 0.1 mm: rest machining reads a 0.3 mm skin off these maps.
+        let mut cell = (self.tolerance * 4.0).max(0.02).max((self.tool.radius() * 0.1).min(0.1));
         let max_cells = 4_000_000.0;
         let need = (size.x / cell + 1.0) * (size.y / cell + 1.0);
         if need > max_cells {
@@ -841,10 +954,16 @@ impl Context<'_> {
                 return Ok(map);
             }
         }
-        HeightMap::from_fn(*bounds, cell, |p| {
-            let z = mesh.drop(tool, &Frame::IDENTITY, p, floor).map_or(floor, |c| c.z + axial);
+        // The picture way: the model's top surface laid on the grid once (each triangle stamped
+        // into the cells it covers, its edges along them so walls count), then the tool's shape
+        // slid over it: a few hundred lookups a cell instead of a drop into the mesh.
+        let mut map = HeightMap::new(*bounds, cell, floor)?;
+        let pixels = PixelSurface::new(mesh, &map, tool, floor);
+        map.fill(|_, _, p, _| {
+            let z = pixels.cl(p).map_or(floor, |z| z + axial);
             z.max(fixture(p)).max(floor)
-        })
+        });
+        Ok(map)
     }
 
     /// Drops the tool at `xy` in the operation frame, with the stock to leave applied.
