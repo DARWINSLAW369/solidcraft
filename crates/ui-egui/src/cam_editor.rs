@@ -442,6 +442,9 @@ pub fn apply(app: &mut SolveApp, ed: &mut CamEditor) -> bool {
 
 /// Draws the editor when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    // Lengths in the forms follow the design's units (mm or inches); saved values stay mm.
+    let (per_mm, name) = crate::prefs::unit_scale(&app.session.doc.units);
+    FORM_UNITS.with(|u| u.set((per_mm, name)));
     let Some(mut ed) = app.cam_editor.take() else { return };
     // Deleted (or undone away): nothing left to edit.
     let now = match ed.target {
@@ -1154,9 +1157,25 @@ fn value(ui: &mut egui::Ui, inputs: &mut Inputs, path: &str, label: &str, v: &mu
         }
         Value::Number(_) => {
             let integer = v.is_u64() || v.is_i64();
-            let shown = number_text(v);
-            if let Some(n) = typed(ui, inputs, path, label, &shown, "", |s| parse_number(s, integer)) {
-                *v = n;
+            let (per_mm, name) = FORM_UNITS.with(std::cell::Cell::get);
+            // A length (its label says mm) shows and takes the design's unit.
+            let length = !integer && label.contains("mm") && name != "mm";
+            if length {
+                let label = label.replace("mm", name);
+                let shown = v.as_f64().map(|x| number_text(&json!(x * per_mm))).unwrap_or_default();
+                let n = typed(ui, inputs, path, &label, &shown, "", |s| {
+                    crate::ui_kit::parse_number(s.trim().trim_end_matches(name).trim_end_matches('"').trim())
+                        .filter(|x| x.is_finite())
+                        .map(|x| json!(x / per_mm))
+                });
+                if let Some(n) = n {
+                    *v = n;
+                }
+            } else {
+                let shown = number_text(v);
+                if let Some(n) = typed(ui, inputs, path, label, &shown, "", |s| parse_number(s, integer)) {
+                    *v = n;
+                }
             }
         }
         Value::String(s) => match choices {
@@ -1627,6 +1646,11 @@ fn change_kind(op: &mut Map<String, Value>, ty: &str) {
     for (k, v) in d {
         op.insert(k, v);
     }
+}
+
+thread_local! {
+    /// The design's length unit for the forms being drawn: units per mm and its name.
+    static FORM_UNITS: std::cell::Cell<(f64, &'static str)> = const { std::cell::Cell::new((1.0, "mm")) };
 }
 
 /// A key as a label, with its unit: `stay_down_distance` is "Stay down distance (mm)".
