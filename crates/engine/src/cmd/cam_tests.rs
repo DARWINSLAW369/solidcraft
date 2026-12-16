@@ -204,10 +204,11 @@ fn rotary_part_posts_with_a_words() {
     )["id"]
         .as_u64()
         .unwrap();
+    // Stepover is mm along the stock's outside: about 15° round the 11 mm stock radius.
     let op = run(
         &mut s,
         "cam.operation.add",
-        json!({"setup": setup, "type": "rotary", "tool": ball, "along_axis": true, "stepover": 15, "tolerance": 0.05}),
+        json!({"setup": setup, "type": "rotary", "tool": ball, "along_axis": true, "stepover": 2.9, "tolerance": 0.05}),
     );
     assert_eq!(status(&op), "ok", "{op}");
     let g = run(&mut s, "cam.generate", json!({"setup": setup}));

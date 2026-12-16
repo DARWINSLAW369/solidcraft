@@ -1265,6 +1265,13 @@ fn operation_add(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "a setup holds at most 500 operations"));
     }
     let ty = str_(p, "type").unwrap_or("pocket2d");
+    // A rotary wrap needs a rotary axis: on a 3-axis machine it would only make a wrong path.
+    if matches!(ty, "rotary" | "rotary_parallel" | "wrap" | "4axis") && st.machine.rotaries().is_empty() {
+        return Err(bad(
+            cmd,
+            "a rotary (4th axis wrap) operation needs a machine with a rotary axis: set a 4-axis machine on the setup first (Set Machine)",
+        ));
+    }
     let base = json!({
         "id": 0, "name": format!("{} {}", ty, st.operations.len() + 1), "enabled": true, "tool": p.get("tool").cloned().or_else(|| s.doc.manufacture.tools.tools.first().map(|t| json!(t.id))).unwrap_or(Value::Null),
         "geometry": {"source": "stock"}, "heights": cam::linking::Heights::default(), "linking": cam::linking::Linking::default(),

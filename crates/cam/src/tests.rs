@@ -1638,7 +1638,9 @@ fn rotary_operation_points_the_tool_at_the_axis() {
     let tool = ball(4.0);
     let mut ctx = ctx_3d(&tool, &mesh, heights(12.0, -12.0));
     ctx.stock = StockShape::Cylinder { axis: crate::setup::Axis::X, radius: 12.0, start: -12.0, end: 12.0 };
-    let o = op(OpKind::Rotary { along_axis: true, stepover: 30.0, angle_from_deg: 0.0, angle_to_deg: 360.0, inner_radius: 0.0 });
+    // Stepover is mm along the stock's outside: 30° round the 12 mm stock radius.
+    let o =
+        op(OpKind::Rotary { along_axis: true, stepover: 12.0 * 30.0_f64.to_radians(), angle_from_deg: 0.0, angle_to_deg: 360.0, inner_radius: 0.0 });
     let (tp, notice) = generate(&o, &ctx).unwrap();
     assert!(!tp.is_empty(), "{notice:?}");
     for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Cut) {

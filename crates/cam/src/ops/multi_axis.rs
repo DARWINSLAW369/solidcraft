@@ -96,7 +96,8 @@ fn rotary(_op: &Operation, ctx: &Context, along_axis: bool, stepover: f64, angle
         Ok(())
     };
     if along_axis {
-        let d_theta = if stepover > 0.0 { stepover.to_radians() } else { (default_stepover(tool, true) / stock_r.max(1.0)).max(0.002) };
+        // Stepover is millimetres along the stock's outside, the same as every other stepover.
+        let d_theta = (if stepover > 0.0 { stepover } else { default_stepover(tool, true) } / stock_r.max(1.0)).max(0.002);
         let n = (((a1 - a0) / d_theta).ceil() as usize).clamp(1, 1_000_000);
         let xs = sample_segment(Vec2::new(x0, 0.0), Vec2::new(x1, 0.0), step);
         let mut prev_axis = None;

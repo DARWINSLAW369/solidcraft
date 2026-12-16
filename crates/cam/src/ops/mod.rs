@@ -316,8 +316,8 @@ pub enum OpKind {
         /// Passes along the axis (true) or around it (false).
         #[serde(default = "yes")]
         along_axis: bool,
-        /// Stepover: angle between passes around (degrees) when `along_axis`, else distance
-        /// between circles along the axis.
+        /// Stepover (mm): the distance between passes, measured along the stock's outside
+        /// when `along_axis`, else between circles along the axis.
         #[serde(default)]
         stepover: f64,
         #[serde(default)]
