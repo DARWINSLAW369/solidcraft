@@ -1095,31 +1095,56 @@ fn bore(op: &Operation, ctx: &Context, pitch: f64, direction: Direction) -> Resu
     let bottom = ctx.heights.bottom + ctx.stock_to_leave_axial;
     let ccw = direction != Direction::Conventional;
     for h in holes {
+        // A true helical bore: a small helix in the middle of the hole ramps down a level, then
+        // the tool spirals out to the wall and laps it once, so no core is left standing. Levels
+        // are at most half the tool's diameter deep.
         let c = Vec2::new(h.x, h.y);
         let top = ctx.heights.top;
-        let depth = top - bottom;
-        let turns = (depth / pitch).max(1e-6);
-        let k = polyline::arc_segments(r, std::f64::consts::TAU, ctx.tolerance).max(12);
-        let n = ((turns * k as f64).ceil() as usize).clamp(1, 1_000_000);
-        let start = c + Vec2::new(r, 0.0);
+        let depth = (top - bottom).max(0.0);
+        let sign = if ccw { 1.0 } else { -1.0 };
+        let tau = std::f64::consts::TAU;
+        let entry = (tool.radius() * 0.5).min(r);
+        let k_wall = polyline::arc_segments(r, tau, ctx.tolerance).max(12);
+        let k_entry = polyline::arc_segments(entry.max(0.01), tau, ctx.tolerance).max(12);
+        let level_step = (tool.diameter * 0.5).max(0.1);
+        let levels = ((depth / level_step).ceil() as usize).clamp(1, 10_000);
+        let radial_step = (tool.diameter * 0.4).max(0.05);
+        let start = c + Vec2::new(entry, 0.0);
         lk.retract(&mut tp)?;
         tp.rapid(Vec3::new(start.x, start.y, tp.last_position().map_or(ctx.heights.clearance, |p| p.z.max(ctx.heights.retract))))?;
         tp.rapid(Vec3::new(start.x, start.y, ctx.heights.feed))?;
         tp.push(Move::new(MoveKind::Ramp, Vec3::new(start.x, start.y, top), f.ramp))?;
-        for i in 1..=n {
-            let t = i as f64 / n as f64;
-            let a = t * turns * std::f64::consts::TAU * if ccw { 1.0 } else { -1.0 };
-            let p = c + Vec2::from_angle(a) * r;
-            tp.push(Move::new(MoveKind::Ramp, Vec3::new(p.x, p.y, top - depth * t), f.ramp))?;
+        let mut z0 = top;
+        for level in 1..=levels {
+            let z1 = top - depth * level as f64 / levels as f64;
+            // Helical entry down to this level, in the middle of the hole.
+            let turns = ((z0 - z1) / pitch).max(1e-6);
+            let n = ((turns * k_entry as f64).ceil() as usize).clamp(1, 1_000_000);
+            for i in 1..=n {
+                let t = i as f64 / n as f64;
+                let p = c + Vec2::from_angle(t * turns * tau * sign) * entry;
+                tp.push(Move::new(MoveKind::Ramp, Vec3::new(p.x, p.y, z0 + (z1 - z0) * t), f.ramp))?;
+            }
+            // Spiral out from the entry circle to the wall.
+            let a0 = turns * tau * sign;
+            let spiral_turns = ((r - entry) / radial_step).max(0.0);
+            let m = ((spiral_turns * k_wall as f64).ceil() as usize).min(1_000_000);
+            for i in 1..=m {
+                let t = i as f64 / m as f64;
+                let p = c + Vec2::from_angle(a0 + t * spiral_turns * tau * sign) * (entry + (r - entry) * t);
+                tp.cut(Vec3::new(p.x, p.y, z1), f.cutting)?;
+            }
+            // One full lap of the wall.
+            let a1 = a0 + spiral_turns * tau * sign;
+            for i in 1..=k_wall {
+                let p = c + Vec2::from_angle(a1 + i as f64 / k_wall as f64 * tau * sign) * r;
+                tp.cut(Vec3::new(p.x, p.y, z1), f.cutting)?;
+            }
+            // Back in to the entry circle for the next level.
+            let back = c + Vec2::from_angle(a1) * entry;
+            tp.push(Move::new(MoveKind::Lead, Vec3::new(back.x, back.y, z1), f.lead_out))?;
+            z0 = z1;
         }
-        let a0 = turns * std::f64::consts::TAU * if ccw { 1.0 } else { -1.0 };
-        for i in 1..=k {
-            let a = a0 + i as f64 / k as f64 * std::f64::consts::TAU * if ccw { 1.0 } else { -1.0 };
-            let p = c + Vec2::from_angle(a) * r;
-            tp.cut(Vec3::new(p.x, p.y, bottom), f.cutting)?;
-        }
-        // Lead off the wall to the centre before retracting.
-        tp.push(Move::new(MoveKind::Lead, Vec3::new(c.x, c.y, bottom), f.lead_out))?;
         tp.rapid(Vec3::new(c.x, c.y, ctx.heights.retract))?;
     }
     lk.retract_clearance(&mut tp)?;
