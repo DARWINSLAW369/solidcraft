@@ -764,7 +764,10 @@ fn drill_cycles_and_canned_post() {
     let (tp, notice) = generate(&o, &ctx).unwrap();
     assert_eq!(tp.cycles.len(), 2);
     assert_eq!(notice.values["holes"], 2);
-    assert!(close(tp.stats(5000.0, None).min_z, -10.0, 1e-9));
+    // A hole to the part's bottom breaks through by the drill's point and 0.5 mm.
+    let point = 2.5 / (118.0_f64 / 2.0).to_radians().tan();
+    let mz = tp.stats(5000.0, None).min_z;
+    assert!(close(mz, -10.0 - point - 0.5, 1e-6), "min_z {mz}");
     let prog = post_program(&Post::generic(), &Machine::three_axis(), "holes", &[PostOperation { name: "drill", tool: &tool, toolpath: &tp }], 0.01)
         .unwrap();
     assert!(prog.gcode.contains("G83"), "{}", prog.gcode);

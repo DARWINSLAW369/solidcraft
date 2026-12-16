@@ -644,7 +644,10 @@ fn chamfer(op: &Operation, ctx: &Context, width: f64, tip_offset: f64, side: Sid
     // the tip is radially tip_offset·tan(half) from the axis there... The tool centre offset from
     // the edge is the radius of the cone at the chamfer's lower edge plus the chamfer width.
     let r_at_edge = tip_offset * half.tan() + width;
-    let z = ctx.heights.top - width / half.tan().max(1e-6) - tip_offset;
+    // From the picked face's height (not the stock's top, which may stand above the part: a
+    // chamfer from there cuts air).
+    let top = ctx.geometry.face_z.unwrap_or(ctx.heights.top);
+    let z = top - width / half.tan().max(1e-6) - tip_offset;
     let cl = contour_cl(&loops, side, r_at_edge, ctx.tolerance)?;
     let lk = linker(op, ctx);
     let mut tp = Toolpath::new();
@@ -712,11 +715,23 @@ fn drill(
         _ => 0.0,
     };
     let peck = if peck > 0.0 { peck } else { tool.diameter };
+    let mut auto_through = 0usize;
     for h in &holes {
         let top = Vec3::new(h.x, h.y, ctx.heights.top.max(h.z.min(ctx.heights.top)));
         // The hole top is the point's own height when faces were picked; the bottom is the
         // bottom height plus break-through and the drill tip.
-        let bottom_z = ctx.heights.bottom - break_through - if break_through > 0.0 { tip_extra } else { 0.0 };
+        // A hole through the part (to its bottom) breaks through by the drill's point and
+        // 0.5 mm even with no break-through set: a point stopping on the bottom leaves a cone.
+        let through = ctx.model_bounds.is_empty() || ctx.heights.bottom <= ctx.model_z().0 + 1e-6;
+        let extra = if break_through > 0.0 {
+            break_through + tip_extra
+        } else if through && tip_extra > 0.0 {
+            auto_through += 1;
+            tip_extra + 0.5
+        } else {
+            0.0
+        };
+        let bottom_z = ctx.heights.bottom - extra;
         let depth = top.z - bottom_z;
         if depth <= 0.0 {
             continue;
@@ -760,6 +775,13 @@ fn drill(
         tp.rapid(Vec3::new(p.x, p.y, ctx.heights.clearance))?;
     }
     notice.value("holes", holes.len());
+    if auto_through > 0 {
+        notice.value("break_through_mm", r3(tip_extra + 0.5));
+        notice.issue(Issue::info(
+            "break_through",
+            format!("the holes go through the part, so the drill goes {:.2} mm below its bottom (the point and 0.5 mm): leave room under the part (parallels or a spoilboard)", tip_extra + 0.5),
+        ));
+    }
     notice.value("cycle", format!("{cycle:?}").to_lowercase());
     if cycle == DrillCycleKind::Tap {
         notice.value("tap_feed_mm_min", r3(tap_feed));

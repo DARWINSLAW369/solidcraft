@@ -512,7 +512,8 @@ fn carvera_program_uses_the_kit_the_checks_and_the_makera_post() {
     assert_eq!(g["status"], "warning", "{g}");
     for o in g["setups"][0]["operations"].as_array().unwrap() {
         for i in o["notice"]["issues"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            assert!(i["code"] == "tool_diameter_mismatch" || i["code"] == "material_unknown", "{o}");
+            // A through hole also tells how far the drill goes below the part (information).
+            assert!(i["code"] == "tool_diameter_mismatch" || i["code"] == "material_unknown" || i["code"] == "break_through", "{o}");
         }
     }
     let post = run(&mut s, "cam.post", json!({"allow_unknown_machine": true}));
