@@ -247,7 +247,71 @@ pub fn pocket_level(
         let lk2 = Linker { linking, ..*lk };
         lk2.run(tp, &passes, Some(cl_region), from_z)?;
     }
+    // The rings can leave floor uncut where an inward offset pinches a narrow lobe (a gear
+    // tooth) off and the piece left in it is dropped: a lump stood in every tooth (2026-12-12).
+    // Whatever tool-centre area lies farther than the radius from every ring gets straight
+    // passes along x, clipped to the region, so every reachable point of the floor is cut.
+    let leftover = uncovered_passes(&family, cl_region, r, tol);
+    if !leftover.is_empty() {
+        let passes: Vec<Pass> =
+            leftover.into_iter().map(|p| Pass { points: p.into_iter().map(|q| Vec3::new(q.x, q.y, z)).collect(), closed: false }).collect();
+        count += passes.len();
+        lk.run(tp, &passes, Some(cl_region), from_z)?;
+    }
     Ok(count)
+}
+
+/// Straight passes along x over the parts of `cl_region` farther than `r` from every ring of
+/// `family`. Sampled on a grid of half the radius; empty when the rings reach everywhere.
+fn uncovered_passes(family: &[Vec<Poly>], cl_region: &[Poly], r: f64, tol: f64) -> Vec<Vec<Vec2>> {
+    let mut out = Vec::new();
+    if !(r > 0.0 && r.is_finite()) {
+        return out;
+    }
+    let rings: Vec<Poly> = family.iter().flatten().cloned().collect();
+    let grid = polyline::SegmentGrid::new(&rings);
+    let b = polyline::bounds_of(cl_region);
+    if b.is_empty() {
+        return out;
+    }
+    let h = (r * 0.5).max(tol * 4.0).max(1e-3);
+    let (nx, ny) = ((b.size().x / h).ceil() + 1.0, (b.size().y / h).ceil() + 1.0);
+    // A grid too large to sample in reasonable time is skipped (the rings stand as they are).
+    if !(nx.is_finite() && ny.is_finite()) || nx * ny > 4.0e6 {
+        return out;
+    }
+    let (nx, ny) = (nx as usize, ny as usize);
+    let reach = r * 0.95;
+    for j in 0..ny {
+        let y = (b.min.y + j as f64 * h).min(b.max.y);
+        let spans = polyline::scanline(cl_region, y);
+        for (x0, x1) in spans {
+            // Runs of uncovered samples within this span.
+            let mut run: Option<(f64, f64)> = None;
+            let flush = |run: &mut Option<(f64, f64)>, out: &mut Vec<Vec<Vec2>>| {
+                if let Some((a, c)) = run.take() {
+                    let (a, c) = ((a - h).max(x0), (c + h).min(x1));
+                    if c - a > tol {
+                        out.push(vec![Vec2::new(a, y), Vec2::new(c, y)]);
+                    }
+                }
+            };
+            let n = (((x1 - x0) / h).ceil() as usize).min(nx + 1);
+            for i in 0..=n {
+                let x = (x0 + i as f64 * h).min(x1);
+                if grid.distance(Vec2::new(x, y)) > reach {
+                    run = Some(match run {
+                        Some((a, _)) => (a, x),
+                        None => (x, x),
+                    });
+                } else {
+                    flush(&mut run, &mut out);
+                }
+            }
+            flush(&mut run, &mut out);
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -265,7 +329,7 @@ fn pocket(
     let stepover = if stepover > 0.0 { stepover } else { default_stepover(tool, false) };
     let stepdown = if stepdown > 0.0 { stepdown } else { tool.diameter * 0.5 };
     let r = radius_override.unwrap_or(tool.radius()) + ctx.stock_to_leave_radial + finishing_stepover;
-    let region = loops_or_stock(ctx);
+    let region = extend_open(&loops_or_stock(ctx), &ctx.geometry.open_floor, r + tool.diameter, ctx.tolerance);
     if ctx.geometry.loops.is_empty() {
         return Err(CamError::Geometry("2D pocket needs closed loops (sketch profiles, faces or explicit loops)".into()));
     }
@@ -322,8 +386,8 @@ fn adaptive(
     if ctx.geometry.loops.is_empty() {
         return Err(CamError::Geometry("2D adaptive needs closed loops".into()));
     }
-    let region = polyline::normalize_set(&ctx.geometry.loops);
     let r = tool.radius() + ctx.stock_to_leave_radial;
+    let region = extend_open(&polyline::normalize_set(&ctx.geometry.loops), &ctx.geometry.open_floor, r + tool.diameter, ctx.tolerance);
     let cl = offset::offset_set(&region, -r, ctx.tolerance)?;
     let mut notice = Notice::default();
     if cl.is_empty() {
@@ -354,6 +418,56 @@ fn adaptive(
     notice.value("trochoids", trochoids);
     notice.value("optimal_load_mm", r3(load));
     Ok((tp, notice))
+}
+
+/// `loops` with each outline side that lies on an `open` edge (a floor edge with no wall on it,
+/// like a slot's end at the part's end) pushed outward by `by`, so the cut runs out past the
+/// part instead of stopping with the tool's edge on the line. Holes are left as they are.
+pub fn extend_open(loops: &[Poly], open: &[Vec<Vec2>], by: f64, tol: f64) -> Vec<Poly> {
+    if open.is_empty() || !(by > 0.0) {
+        return loops.to_vec();
+    }
+    let near = tol.max(1e-3) * 10.0;
+    let on_open = |p: Vec2| {
+        open.iter().any(|chain| {
+            chain.windows(2).any(|w| {
+                let (a, b) = (w[0], w[1]);
+                let ab = b - a;
+                let t = if ab.dot(ab) > 0.0 { ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0) } else { 0.0 };
+                (a + ab * t - p).len() <= near
+            })
+        })
+    };
+    loops
+        .iter()
+        .map(|ring| {
+            let n = ring.len();
+            if n < 3 || !polyline::is_ccw(ring) {
+                return ring.clone();
+            }
+            // The outward normal of each open side (an outline runs counter-clockwise, so
+            // outward is to the right).
+            let normals: Vec<Option<Vec2>> = (0..n)
+                .map(|i| {
+                    let (a, b) = (ring[i], ring[(i + 1) % n]);
+                    let d = b - a;
+                    let len = d.len();
+                    if len > near && on_open((a + b) * 0.5) && on_open(a) && on_open(b) { Some(Vec2::new(d.y, -d.x) * (1.0 / len)) } else { None }
+                })
+                .collect();
+            (0..n)
+                .map(|i| {
+                    let before = normals[(i + n - 1) % n];
+                    let after = normals[i];
+                    match (before, after) {
+                        (Some(u), Some(v)) => ring[i] + (u + v) * by,
+                        (Some(u), None) | (None, Some(u)) => ring[i] + u * by,
+                        (None, None) => ring[i],
+                    }
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// The cutter-location region with its inside corners rounded to `min_r` (shrink then grow).

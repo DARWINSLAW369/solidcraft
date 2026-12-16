@@ -1842,6 +1842,44 @@ fn chain_loops(polys: &[Vec<Vec2>], tol: f64) -> Vec<Vec<Vec2>> {
     loops
 }
 
+/// The edges of the level face `floor` with no wall standing on them: the face beside the edge
+/// is a plane facing away from the floor (a slot's floor meeting the part's end face), so a
+/// pocket may run out past it. A wall rising off the floor faces into it and stays closed, and
+/// any face that is not a plane counts as a wall.
+fn open_floor_edges(
+    mesh: &Mesh,
+    body: &solidcraft_kernel::Body,
+    floor: u32,
+    floor_loops: &[Vec<Vec2>],
+    to_xy: &dyn Fn(Vec3) -> Vec2,
+    dir_to_op: &dyn Fn(Vec3) -> Vec3,
+) -> Vec<Vec<Vec2>> {
+    let region = cam::polyline::normalize_set(floor_loops);
+    let mut out = Vec::new();
+    for e in mesh.face_edges(floor) {
+        let Some(pl) = mesh.edges.get(e) else { continue };
+        let xy: Vec<Vec2> = pl.iter().map(|p| to_xy(*p)).collect();
+        let (Some(first), Some(last)) = (xy.first().copied(), xy.last().copied()) else { continue };
+        let mid = if xy.len() == 2 { (first + last) * 0.5 } else { xy.get(xy.len() / 2).copied().unwrap_or(first) };
+        let others: Vec<u32> = mesh.edge_faces.get(e).cloned().unwrap_or_default().into_iter().filter(|f| *f != floor).collect();
+        let open = !others.is_empty()
+            && others.iter().all(|f| match solidcraft_kernel::face_surface(body, *f as usize) {
+                Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) => {
+                    let n = dir_to_op(normal.vec());
+                    let h = Vec2::new(n.x, n.y);
+                    let len = h.len();
+                    // Facing away: a step along its normal leaves the floor.
+                    len > 0.5 && !cam::polyline::set_contains(&region, mid + h * (0.5 / len))
+                }
+                _ => false,
+            });
+        if open && xy.len() >= 2 {
+            out.push(xy);
+        }
+    }
+    out
+}
+
 /// Resolves the operation's geometry selection into the operation frame.
 fn resolve_geometry(
     s: &Session,
@@ -1972,6 +2010,7 @@ fn resolve_geometry(
                         for l in &mut face_loops {
                             *l = cam::polyline::clean(l, tol * 0.1);
                         }
+                        g.open_floor.extend(open_floor_edges(&mesh, &body.body, face, &face_loops, &to_xy, dir_to_op));
                         loops.extend(face_loops.into_iter().filter(|l| l.len() >= 3));
                     }
                     _ => {

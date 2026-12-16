@@ -716,6 +716,9 @@ pub struct ResolvedGeometry {
     pub loops: Vec<Poly>,
     /// Open chains in XY (for contours with `On`).
     pub open: Vec<Vec<Vec2>>,
+    /// Edges of a picked floor with no wall standing on them (a slot running out through the
+    /// part's end): pockets and adaptive clearing run past these instead of stopping on them.
+    pub open_floor: Vec<Vec<Vec2>>,
     /// The height of the selected faces' plane, when faces were selected.
     pub face_z: Option<f64>,
     /// Hole positions (top centre) and diameter.

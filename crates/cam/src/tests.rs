@@ -2613,3 +2613,155 @@ fn accelerated_maps_recheck_marked_cells_and_cliffs() {
     assert_eq!(redo, want);
     assert_eq!(crate::accel::recheck(&map, &[]), want.iter().enumerate().map(|(k, w)| *w && k != 4).collect::<Vec<_>>());
 }
+
+#[test]
+fn a_slot_floor_runs_out_past_its_open_ends_but_not_past_its_walls() {
+    // An 8 x 100 slot floor whose two short ends are open (the part's ends).
+    let ring = vec![Vec2::new(-50.0, -4.0), Vec2::new(50.0, -4.0), Vec2::new(50.0, 4.0), Vec2::new(-50.0, 4.0)];
+    let open = vec![vec![Vec2::new(50.0, -4.0), Vec2::new(50.0, 4.0)], vec![Vec2::new(-50.0, 4.0), Vec2::new(-50.0, -4.0)]];
+    let out = crate::ops::two_d::extend_open(&[ring], &open, 9.0, 0.01);
+    let xs: Vec<f64> = out[0].iter().map(|p| p.x).collect();
+    let ys: Vec<f64> = out[0].iter().map(|p| p.y).collect();
+    assert!(xs.iter().all(|x| (x.abs() - 59.0).abs() < 1e-9), "{xs:?}");
+    assert!(ys.iter().all(|y| (y.abs() - 4.0).abs() < 1e-9), "{ys:?}");
+    // No open edges: unchanged.
+    let same = crate::ops::two_d::extend_open(&out, &[], 9.0, 0.01);
+    assert_eq!(same, out);
+}
+
+#[test]
+fn pocket_clears_the_middle_of_every_gear_tooth() {
+    // A 14-tooth gear outline about 106 mm across, teeth about 8 mm wide at the tip, cut 1.5 mm
+    // deep with a 1/16 inch tool: a lump stood in the middle of every tooth (2026-12-12).
+    let (teeth, r_tip, r_root) = (14usize, 53.0_f64, 45.0_f64);
+    let mut lp = Vec::new();
+    let pitch = std::f64::consts::TAU / teeth as f64;
+    for k in 0..teeth {
+        let a0 = k as f64 * pitch;
+        // root, flank up, tip, flank down; each part sampled finely like a traced outline.
+        let parts = [(0.0, 0.3, r_root, r_root), (0.3, 0.45, r_root, r_tip), (0.45, 0.85, r_tip, r_tip), (0.85, 1.0, r_tip, r_root)];
+        for (t0, t1, ra, rb) in parts {
+            for s in 0..8 {
+                let u = f64::from(s) / 8.0;
+                let a = a0 + pitch * (t0 + (t1 - t0) * u);
+                let rr = ra + (rb - ra) * u;
+                lp.push(Vec2::new(rr * a.cos(), rr * a.sin()));
+            }
+        }
+    }
+    for (d, so) in [(1.5875_f64, 0.6_f64), (0.79, 0.3)] {
+        let tool = flat(d);
+        let r = d * 0.5;
+        let ctx = ctx_2d(&tool, vec![lp.clone()], heights(0.0, -1.5));
+        let o = op(OpKind::Pocket2d { stepover: so, stepdown: 1.5, direction: Default::default(), inside_out: true, finishing_stepover: 0.0 });
+        let (tp, _) = generate(&o, &ctx).unwrap();
+        let cuts: Vec<(Vec2, Vec2)> = tp
+            .moves
+            .windows(2)
+            .filter(|w| w[1].kind == MoveKind::Cut && w[1].to.z < -1.4 && w[0].to.z < -1.4)
+            .map(|w| (Vec2::new(w[0].to.x, w[0].to.y), Vec2::new(w[1].to.x, w[1].to.y)))
+            .collect();
+        let grid = polyline::SegmentGrid::new(&[lp.clone()]);
+        let cgrid = polyline::SegmentGrid::new(&cuts.iter().map(|(a, b)| vec![*a, *b]).collect::<Vec<_>>());
+        let mut missed = Vec::new();
+        let step = 0.25;
+        let n = (2.0 * r_tip / step) as i32;
+        for j in 0..=n {
+            for i in 0..=n {
+                let q = Vec2::new(-r_tip + f64::from(i) * step, -r_tip + f64::from(j) * step);
+                // Only floor the tool can reach: a disc of its radius fits there inside the outline.
+                if !polyline::contains(&lp, q) || grid.distance(q) < r + 0.05 {
+                    continue;
+                }
+                if cgrid.distance(q) > r + 0.05 {
+                    missed.push(q);
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{d} mm tool at {so}: {} floor points uncut, e.g. {:?}", missed.len(), &missed[..missed.len().min(5)]);
+    }
+    // A raised block S in a pocket: the floor in the 2.5 mm bays between its bars stood uncut
+    // round the S of the NSC logo (2026-12-12).
+    let s: Vec<Vec2> = [
+        (0.0, 0.0),
+        (14.0, 0.0),
+        (14.0, 6.5),
+        (2.0, 6.5),
+        (2.0, 9.0),
+        (14.0, 9.0),
+        (14.0, 11.0),
+        (0.0, 11.0),
+        (0.0, 4.5),
+        (12.0, 4.5),
+        (12.0, 2.0),
+        (0.0, 2.0),
+    ]
+    .iter()
+    .map(|(x, y)| Vec2::new(*x, *y))
+    .collect();
+    let outline = rect(Vec2::new(-3.0, -3.0), Vec2::new(17.0, 14.0));
+    for (d, so) in [(0.79_f64, 0.3_f64), (1.5875, 0.6)] {
+        let tool = flat(d);
+        let r = d * 0.5;
+        let ctx = ctx_2d(&tool, vec![outline.clone(), s.clone()], heights(0.0, -1.5));
+        let o = op(OpKind::Pocket2d { stepover: so, stepdown: 1.5, direction: Default::default(), inside_out: true, finishing_stepover: 0.0 });
+        let (tp, _) = generate(&o, &ctx).unwrap();
+        let cuts: Vec<Vec<Vec2>> = tp
+            .moves
+            .windows(2)
+            .filter(|w| w[1].kind == MoveKind::Cut && w[1].to.z < -1.4 && w[0].to.z < -1.4)
+            .map(|w| vec![Vec2::new(w[0].to.x, w[0].to.y), Vec2::new(w[1].to.x, w[1].to.y)])
+            .collect();
+        let walls = polyline::SegmentGrid::new(&[outline.clone(), s.clone()]);
+        let cgrid = polyline::SegmentGrid::new(&cuts);
+        let mut missed = Vec::new();
+        for j in 0..=170 {
+            for i in 0..=200 {
+                let q = Vec2::new(-3.0 + f64::from(i) * 0.1, -3.0 + f64::from(j) * 0.1);
+                if polyline::contains(&s, q) || walls.distance(q) < r + 0.05 {
+                    continue;
+                }
+                if cgrid.distance(q) > r + 0.05 {
+                    missed.push(q);
+                }
+            }
+        }
+        assert!(missed.is_empty(), "S, {d} mm tool at {so}: {} floor points uncut, e.g. {:?}", missed.len(), &missed[..missed.len().min(5)]);
+    }
+}
+
+#[test]
+fn pocket_cuts_a_stroke_barely_wider_than_the_tool() {
+    // A depth-map letter stroke: 3.5 mm wide, its sides stair-stepped by the 0.08 mm grid the
+    // outline was traced on, slanted. A 3 mm tool fits along all of it; the pocket cut only
+    // scraps of the strokes and left strips standing in the letters (the flat logo, 2026-12-11).
+    let tool = flat(3.0);
+    let (cell, len, w, ang) = (0.08_f64, 30.0_f64, 3.5_f64, 0.5_f64);
+    let (dx, dy) = (ang.cos(), ang.sin());
+    let snap = |p: Vec2| Vec2::new((p.x / cell).round() * cell, (p.y / cell).round() * cell);
+    let mut side_a = Vec::new();
+    let mut side_b = Vec::new();
+    let n = (len / cell) as usize;
+    for i in 0..=n {
+        let t = i as f64 * cell;
+        side_a.push(snap(Vec2::new(t * dx + w / 2.0 * dy, t * dy - w / 2.0 * dx)));
+        side_b.push(snap(Vec2::new(t * dx - w / 2.0 * dy, t * dy + w / 2.0 * dx)));
+    }
+    side_b.reverse();
+    let mut lp: Vec<Vec2> = side_a;
+    lp.extend(side_b);
+    lp.dedup_by(|a, b| a.dist(*b) < 1e-9);
+    let ctx = ctx_2d(&tool, vec![lp], heights(0.0, -1.5));
+    let o = op(OpKind::Pocket2d { stepover: 1.5, stepdown: 1.5, direction: Default::default(), inside_out: true, finishing_stepover: 0.0 });
+    let (tp, _) = generate(&o, &ctx).unwrap();
+    // The tool centre reaches along the stroke from 1.75 mm in at one end to 1.75 from the other.
+    let along: Vec<f64> = tp.moves.iter().filter(|m| m.kind == MoveKind::Cut && m.to.z < -1.4).map(|m| m.to.x * dx + m.to.y * dy).collect();
+    let lo = along.iter().cloned().fold(f64::INFINITY, f64::min);
+    let hi = along.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    assert!(lo < 2.5 && hi > len - 2.5, "cut only from {lo} to {hi} along a {len} mm stroke");
+    // And covers it: no gap longer than a tool radius between cut points along it.
+    let mut s = along.clone();
+    s.sort_by(f64::total_cmp);
+    let gap = s.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+    assert!(gap < 1.5, "a {gap} mm stretch of the stroke is not cut");
+}

@@ -40,25 +40,71 @@ pub fn offset_set(set: &[Poly], d: f64, tol: f64) -> Result<Vec<Poly>> {
         .map(|(_, p)| p)
         .map(|p| (polyline::interior_probe(p), polyline::is_ccw(p)))
         .collect();
+    // Shrinking keeps every area wide enough for it: a point of each outer loop's area deeper
+    // than |d| from the boundary must stay inside. A stitch that lost such an area (a narrow
+    // serpentine slot, the bays of an S, a gear tooth) left the floor there uncut (2026-12-12).
+    let deep: Vec<Vec2> = if d < 0.0 { deep_points(&set, -d + tol * 4.0) } else { Vec::new() };
     let mut t = tol;
+    let mut best: Option<Vec<Poly>> = None;
     for _ in 0..4 {
         let out = offset_set_once(&set, d, t)?;
-        let holds = probes.iter().all(|(q, outer)| {
-            if d < 0.0 && !outer {
-                // A hole's inside (away from its edge by more than d) stays outside the region.
-                !polyline::set_contains(&out, *q)
-            } else if d > 0.0 && *outer {
-                polyline::set_contains(&out, *q)
-            } else {
-                true
-            }
-        });
+        let holes_hold = probes.iter().all(|(q, outer)| !(d < 0.0 && !outer) || !polyline::set_contains(&out, *q));
+        if d < 0.0 && holes_hold && best.is_none() {
+            best = Some(out.clone());
+        }
+        let areas_hold = deep.iter().all(|q| polyline::set_contains(&out, *q));
+        let holds = areas_hold
+            && probes.iter().all(|(q, outer)| {
+                if d < 0.0 && !outer {
+                    // A hole's inside (away from its edge by more than d) stays outside the region.
+                    !polyline::set_contains(&out, *q)
+                } else if d > 0.0 && *outer {
+                    polyline::set_contains(&out, *q)
+                } else {
+                    true
+                }
+            });
         if holds {
             return Ok(out);
         }
         t *= 4.0;
     }
+    // Only a lost deep area and no coarser tolerance kept it: keep the first result that loses
+    // no hole, as before (the pocket's cleanup passes cover what its rings miss).
+    if let Some(out) = best {
+        return Ok(out);
+    }
     Err(CamError::Geometry("an offset lost a hole or an area of the region (the outline is too jagged to offset)".into()))
+}
+
+/// For each outer loop of `set`, its deepest point found (the middles of the region's spans on
+/// rows across the loop, in x and in y), when that lies more than `min_depth` from the boundary.
+fn deep_points(set: &[Poly], min_depth: f64) -> Vec<Vec2> {
+    let grid = SegmentGrid::new(set);
+    let swap = |p: Vec2| Vec2::new(p.y, p.x);
+    let swapped: Vec<Poly> = set.iter().map(|p| p.iter().map(|q| swap(*q)).collect()).collect();
+    let mut out = Vec::new();
+    for lp in set.iter().filter(|p| polyline::is_ccw(p)) {
+        let b = polyline::bounds(lp);
+        if b.is_empty() {
+            continue;
+        }
+        for (region, lo, hi, flip) in [(set, b.min.y, b.max.y, false), (&swapped[..], b.min.x, b.max.x, true)] {
+            // Rows close enough that every area wider than twice the depth is crossed.
+            let rows = ((hi - lo) / min_depth.max(1e-3)).ceil().clamp(16.0, 512.0) as usize;
+            for k in 0..rows {
+                let y = lo + (hi - lo) * (k as f64 + 0.5) / rows as f64;
+                for (a, c) in polyline::scanline(region, y) {
+                    let m = Vec2::new((a + c) * 0.5, y);
+                    let m = if flip { swap(m) } else { m };
+                    if polyline::contains(lp, m) && grid.distance(m) > min_depth {
+                        out.push(m);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn offset_set_once(set: &[Poly], d: f64, tol: f64) -> Result<Vec<Poly>> {
