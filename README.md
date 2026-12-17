@@ -1,8 +1,8 @@
 > ## This fork: SolidCraft CAM, the way a machinist uses it
 >
-> **[How to use it, with pictures](docs/cam-how-to)**. To try it, build it from this branch (`cargo build --release -p solidcraft --bin solidcraft`). There's no ready-made download: SolidCraft's name and look are under its Brand and Interface Licence ([LICENSE-BRAND](LICENSE-BRAND)), so builds are shared only with the SolidCraft maintainers' OK.
+> **[How to use it, with pictures](docs/cam-how-to)**. To try it, download the **[browser version (0.27)](https://github.com/DARWINSLAW369/solidcraft/releases/latest)** and run it on your own computer, or build it from this branch (`cargo build --release -p solidcraft --bin solidcraft`).
 >
-> This branch (`main`) holds this fork's own build, version 21. It's built on jb69's CAM branch of SolidCraft. The idea behind every change: **work with what you can see, show only what you need to make the part, and leave out what gets decided at the machine anyway.**
+> This branch (`main`) holds this fork's own build, version 0.27 (December 2026: helical bores, smarter picks and entries, 2D Fillet, Shop Drawing, plasma lead-ins, laser step-down and tabs, CAM forms in your units, Round Bar stock; full list in the [0.27 release](https://github.com/DARWINSLAW369/solidcraft/releases/latest)). It's built on jb69's CAM branch of SolidCraft. The idea behind every change: **work with what you can see, show only what you need to make the part, and leave out what gets decided at the machine anyway.**
 >
 > - **Click the feature, pick the tool.** On the Model tab too: click an edge, a face or a body and the tools that fit it show up (Fillet, Sketch, Press Pull, Hole, Move, Joint, Measure, one-click vertical or level tangent planes).
 > - **Click the feature, pick the operation.** Click a floor, a wall, a hole or an edge, and a small menu lists every operation that fits it. Pick one and it's made on that click.
